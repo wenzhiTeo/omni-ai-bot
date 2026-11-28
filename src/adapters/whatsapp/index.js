@@ -60,6 +60,8 @@ export class WhatsAppAdapter {
         this.logger = logger;
         this.sock = null;
         this.connected = false;
+        this.stopping = false;
+        this.reconnectTimer = null;
         this.pairingRequested = false;
         this.reconnectAttempts = 0;
         this.baileysLogger = pino({ level: config.ENABLE_DEBUG_LOGS ? "info" : "error" });
@@ -119,6 +121,7 @@ export class WhatsAppAdapter {
 
         if (connection === "close") {
             this.connected = false;
+            if (this.stopping) return;
             const status = lastDisconnect?.error?.output?.statusCode;
 
             if (status === DisconnectReason.loggedOut) {
@@ -134,9 +137,13 @@ export class WhatsAppAdapter {
                 ? 0
                 : Math.min(1000 * 2 ** this.reconnectAttempts++, MAX_RECONNECT_DELAY_MS);
             if (delay) this.logger.warn(`⚠️ WhatsApp disconnected (${status ?? "unknown"}), retrying in ${delay / 1000}s`);
-            setTimeout(() => this.connect().catch((error) => {
-                this.logger.error("❌ WhatsApp reconnect failed:", error);
-            }), delay);
+            this.reconnectTimer = setTimeout(() => {
+                this.reconnectTimer = null;
+                if (this.stopping) return;
+                this.connect().catch((error) => {
+                    this.logger.error("❌ WhatsApp reconnect failed:", error);
+                });
+            }, delay);
         }
     }
 
@@ -205,5 +212,20 @@ export class WhatsAppAdapter {
 
     mention() {
         return "";
+    }
+
+    /** Cleanly closes the WhatsApp socket during shutdown without triggering reconnects. */
+    stop() {
+        this.stopping = true;
+        this.connected = false;
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+        try {
+            this.sock?.ws?.close?.();
+        } catch {
+            // ignore close errors on shutdown
+        }
     }
 }

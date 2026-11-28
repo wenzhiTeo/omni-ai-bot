@@ -4,11 +4,12 @@
 
 ## 🎯 主要功能
 
-- **🤖 AI 聊天**：使用 Google Gemini 进行自然对话
-- **📷 图片分析**：上传图片让 AI 分析内容
-- **💸 水电费（WhatsApp）**：用文字或账单照片计算每月分摊，确认后发给指定联系人
+- **🤖 AI 聊天**：使用 Google Gemini 进行自然对话，支持 Discord 群聊免 `@` 真人旁听与私信直聊
+- **🎭 频道个性定制**：首次入群或用 `/personality` 选择 Top 3 预设，或输入想法由 AI 探索灵魂并确认后才开启旁听
+- **📷 图片与 PDF 分析**：上传图片或 PDF 让 AI 分析内容，支持短时间连发多图防抖合并
+- **💸 水电费（WhatsApp & Discord）**：用文字、账单照片或 PDF 计算每月分摊，WhatsApp 确认后发给指定联系人，Discord 确认后输出到当前或指定频道
 - **⏰ 定时提醒**：设置提醒消息，到时间自动发送
-- **🛠️ 网页管理**：通过浏览器管理机器人设置
+- **🛠️ 轻量网页管理**：零依赖内置管理后台（模型设置、一键拉取可用模型、全局/单频道监听急刹开关、个性与数据管理）
 
 ## 🚀 快速开始
 
@@ -76,6 +77,8 @@
 /reminders               # 列出所有活跃提醒
 /clear-reminders         # 清除所有活跃提醒
 /reset                   # 清空机器人对当前频道的对话记忆
+/personality             # 选择 Top 3 个性预设或用 AI 自定义本频道个性（确认后才开启群聊旁听）
+/listen off|on|status    # 暂停/恢复/查看本频道被动监听（保留个性，暂停后仅主动 @ 触发）
 /status                  # 机器人和服务器状态，只有你能看到（默认仅服务器管理者可用）
 ```
 
@@ -117,13 +120,13 @@ Wi-Fi = 100.00 / 2 = 50.00
 
 ### 管理面板
 
-访问 `http://localhost:3000/admin` 可以：
+访问 `http://localhost:3000/admin`（零依赖内置轻量页面，与 `/status` 同样受本机直连 / `ADMIN_PASSWORD` 保护）可以：
 
-- **📝 管理提示词**：创建和编辑 AI 个性风格
-- **🎛️ 模型设置**：在「Settings」里改 Gemini 模型、temperature、回复长度和记忆条数
-- **🔄 实时更新**：提示词和模型设置修改后，下一条消息即生效，不用重启
-- **💬 历史与提醒**：查看已保存的对话和待发送的提醒
-- **⚙️ 数据库管理**：浏览和管理所有存储的数据
+- **🎛️ 模型与总开关**：修改 Gemini 模型（支持点击「🔍 拉取可用模型」实时查询当前 API Key 可用模型）、temperature、回复长度、记忆条数，以及**一键全局暂停/恢复群聊被动监听**
+- **📢 频道与监听**：查看各 Discord 频道的个性绑定，一键暂停/恢复单个频道的被动监听
+- **📝 个性提示词**：新建和编辑 AI 个性，设置 WhatsApp 全局默认个性
+- **🔄 实时更新**：所有设置、开关和提示词修改后，下一条消息即生效，不用重启
+- **💬 历史、提醒与账单**：按会话浏览/清空对话历史，查看并管理待发送提醒与水电费记录
 
 ### 状态页
 
@@ -167,10 +170,11 @@ src/adapters/<平台>/          所有平台相关代码（discord、whatsapp）
 src/skills/                  在 AI 聊天之前处理的功能（水电费）
 src/core/router.js           与平台无关的消息处理
 src/core/conversationStore.js  按会话保存聊天历史（SQLite）
-src/services/                gemini.js（无状态 AI 客户端）、reminder.js（落库的提醒）
+src/services/                gemini.js（无状态 AI 客户端）、personality.js（频道个性与灵魂探索）、reminder.js（落库的提醒）
 src/server.js                Express：/health、/status、/admin、各平台 webhook
-src/web/status.html          状态页（无需构建）
-database/models/             Prompt、Message、Reminder、Bill、Setting
+src/adminRoutes.js           轻量 /admin JSON API
+src/web/                     status.html、admin.html（零依赖单文件页面，无需构建）
+database/models/             Prompt、ChannelPersonality、Message、Reminder、Bill、Setting
 test/                        `npm test`
 ```
 
@@ -194,7 +198,7 @@ test/                        `npm test`
 | **机器人** | Discord.js         | Discord API  |
 | **AI**     | Google Gemini  | 自然语言处理 |
 | **数据库** | SQLite + Sequelize | 数据存储     |
-| **管理**   | AdminJS            | 网页管理界面 |
+| **管理**   | 内置原生 HTML + Express | 零依赖轻量网页管理界面 |
 | **定时**   | node-cron          | 提醒系统     |
 | **服务器** | Express.js         | 网页服务     |
 

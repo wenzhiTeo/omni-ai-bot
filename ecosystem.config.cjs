@@ -20,8 +20,8 @@ module.exports = {
             // Restart on crash, waiting longer after each failure (100ms, 150ms, … up to 15s)
             autorestart: true,
             exp_backoff_restart_delay: 100,
-            // Restart if memory grows past this (the app idles around 200-250 MB)
-            max_memory_restart: "600M",
+            // Restart if memory grows past this (the app idles around 100-130 MB without AdminJS)
+            max_memory_restart: "450M",
             // Give in-flight replies a moment before a restart kills the process
             kill_timeout: 5000,
 

@@ -2,6 +2,10 @@ import dotenv from "dotenv";
 dotenv.config();
 
 const int = (value, fallback) => parseInt(value, 10) || fallback;
+const nonNegInt = (value, fallback) => {
+    const parsed = parseInt(value, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+};
 const list = (value) => value?.split(",").map((item) => item.trim()).filter(Boolean) ?? [];
 
 const config = {
@@ -22,6 +26,12 @@ const config = {
     BLACKLISTED_CHANNEL_IDS: list(process.env.BLACKLISTED_CHANNEL_IDS),
     IS_MENTION_ONLY: process.env.IS_MENTION_ONLY !== "false",
     MAX_MESSAGE_LENGTH: int(process.env.MAX_MESSAGE_LENGTH, 2000),
+    // Human-like group participation without @mention (optional; does not affect WhatsApp)
+    DISCORD_AMBIENT_MODE: process.env.DISCORD_AMBIENT_MODE === "true",
+    DISCORD_AMBIENT_CHANNEL_IDS: list(process.env.DISCORD_AMBIENT_CHANNEL_IDS),
+    DISCORD_DEBOUNCE_MS: nonNegInt(process.env.DISCORD_DEBOUNCE_MS, 4000),
+    DISCORD_ACTIVE_WINDOW_MS: nonNegInt(process.env.DISCORD_ACTIVE_WINDOW_MS, 120_000),
+    DISCORD_AMBIENT_COOLDOWN_MS: nonNegInt(process.env.DISCORD_AMBIENT_COOLDOWN_MS, 90_000),
 
     // WhatsApp (the adapter is enabled when WHATSAPP_PHONE is set).
     // The bot links to this number as a device and only listens to its "Message yourself" chat.
@@ -29,9 +39,13 @@ const config = {
     // Login session. Anyone with these files can use your WhatsApp: keep it private.
     WHATSAPP_AUTH_DIR: process.env.WHATSAPP_AUTH_DIR || "whatsapp-auth",
 
-    // Utility bills (WhatsApp only)
-    // Who receives confirmed bills: phone number with country code, e.g. 60123456789
+    // Utility bills
+    // WhatsApp: who receives confirmed bills (phone number with country code, e.g. 60123456789)
     BILL_RECIPIENT: process.env.BILL_RECIPIENT,
+    // Discord (optional): channel ID to post confirmed bills (defaults to current channel)
+    DISCORD_BILL_CHANNEL_ID: process.env.DISCORD_BILL_CHANNEL_ID,
+    // Discord (optional): comma-separated user IDs allowed to use the bill skill (empty = anyone)
+    DISCORD_BILL_USER_IDS: list(process.env.DISCORD_BILL_USER_IDS),
     // How many people share the bills
     BILL_SPLIT: Math.max(1, int(process.env.BILL_SPLIT, 2)),
 

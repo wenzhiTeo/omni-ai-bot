@@ -64,10 +64,23 @@ const EXTRACT_SCHEMA = {
  * @param {import("sequelize").ModelStatic<any>} deps.Bill
  * @param {Map<string, { send: Function }>} deps.adapters
  * @param {string} [deps.recipient] where confirmed bills go (platform-specific id)
+ * @param {boolean} [deps.fallbackToCurrentChannel] when true and `recipient` is unset, confirm posts to the current conversation
+ * @param {string[]} [deps.allowedUsers] when non-empty, only these userIds may trigger or update bills
  * @param {number} deps.people how many people share the bills
  * @param {string[]} deps.platforms only messages from these platforms may use this skill
  */
-export function createBillSkill({ ai, Bill, adapters, recipient, people, platforms, now = () => new Date(), logger = console }) {
+export function createBillSkill({
+    ai,
+    Bill,
+    adapters,
+    recipient,
+    fallbackToCurrentChannel = false,
+    allowedUsers = [],
+    people,
+    platforms,
+    now = () => new Date(),
+    logger = console,
+}) {
     const drafts = new Map();
 
     function getDraft(key) {
@@ -88,7 +101,9 @@ export function createBillSkill({ ai, Bill, adapters, recipient, people, platfor
         const { text } = formatBill({ ...draft, people });
         const sendLine = recipient
             ? `回复「确认」发送给 ${recipient}，「取消」放弃。`
-            : "⚠️ 还没有设置收件人（BILL_RECIPIENT），暂时不能发送。";
+            : fallbackToCurrentChannel
+                ? "回复「确认」输出最终账单并保存，「取消」放弃。"
+                : "⚠️ 还没有设置收件人（BILL_RECIPIENT），暂时不能发送。";
         return [
             "📝 草稿，还没有发送：",
             "",
@@ -99,10 +114,19 @@ export function createBillSkill({ ai, Bill, adapters, recipient, people, platfor
         ].join("\n");
     }
 
-    /** Read bill photos / PDFs with the model. Returns { items, period } (period may be null). */
+    /** Read bill photos / PDFs with the model. Tolerates individual download failures. */
     async function readAttachments(images) {
         const files = [];
-        for (const image of images) files.push({ mimeType: image.mimeType, data: await image.load() });
+        let failedDownloads = 0;
+        for (const image of images) {
+            try {
+                files.push({ mimeType: image.mimeType, data: await image.load() });
+            } catch (error) {
+                failedDownloads++;
+                logger.error("❌ Bill attachment download failed:", error);
+            }
+        }
+        if (files.length === 0) throw new Error("All bill attachment downloads failed");
 
         const result = await ai.extractJson({ system: EXTRACT_PROMPT, images: files, schema: EXTRACT_SCHEMA });
         const items = (result?.items ?? [])
@@ -111,16 +135,20 @@ export function createBillSkill({ ai, Bill, adapters, recipient, people, platfor
         const period = result?.month >= 1 && result?.month <= 12 && result?.year > 2000
             ? { year: result.year, month: result.month }
             : null;
-        return { items, period };
+        return { items, period, failedDownloads };
     }
 
     /** Merge attachments into the draft. Returns a note for the user when nothing could be read. */
-    async function addAttachments(draft, images, { usePeriod }) {
+    async function addAttachments(draft, images, { usePeriod, typing }) {
+        await typing?.().catch(() => {});
         try {
-            const { items, period } = await readAttachments(images);
+            const { items, period, failedDownloads } = await readAttachments(images);
             draft.items = mergeItems(draft.items, items);
             if (usePeriod && period) draft.period = period;
-            return items.length ? "" : "⚠️ 图片里没有读到账单金额。";
+            const notes = [];
+            if (failedDownloads > 0) notes.push(`⚠️ 有 ${failedDownloads} 份附件下载失败，其余已处理。`);
+            if (!items.length) notes.push("⚠️ 图片里没有读到账单金额。");
+            return notes.join("\n");
         } catch (error) {
             logger.error("❌ Bill image reading failed:", error);
             return "⚠️ 图片识别失败，可以重发一次，或者直接打字输入金额。";
@@ -128,7 +156,8 @@ export function createBillSkill({ ai, Bill, adapters, recipient, people, platfor
     }
 
     async function confirm(message, key, draft) {
-        if (!recipient) {
+        const target = recipient || (fallbackToCurrentChannel ? message.conversationId : null);
+        if (!target) {
             await message.reply("⚠️ 还没有设置收件人（BILL_RECIPIENT），不能发送。");
             return;
         }
@@ -138,7 +167,7 @@ export function createBillSkill({ ai, Bill, adapters, recipient, people, platfor
         }
 
         const { text, totalCents } = formatBill({ ...draft, people });
-        await adapters.get(message.platform).send(recipient, text);
+        await adapters.get(message.platform).send(target, text);
         drafts.delete(key);
 
         await Bill.create({
@@ -148,10 +177,10 @@ export function createBillSkill({ ai, Bill, adapters, recipient, people, platfor
             items: draft.items,
             people,
             totalCents,
-            recipient,
+            recipient: target,
             text,
         });
-        await message.reply(`✅ 已发送给 ${recipient}`);
+        await message.reply(recipient ? `✅ 已发送给 ${recipient}` : "✅ 账单已确认并保存。");
     }
 
     return {
@@ -160,6 +189,7 @@ export function createBillSkill({ ai, Bill, adapters, recipient, people, platfor
         /** @returns {Promise<boolean>} true when the message was handled here */
         async handle(message, { key }) {
             if (!platforms.includes(message.platform)) return false;
+            if (allowedUsers.length > 0 && !allowedUsers.includes(message.userId)) return false;
 
             const text = message.text?.trim() ?? "";
             const images = message.images ?? [];
@@ -167,11 +197,16 @@ export function createBillSkill({ ai, Bill, adapters, recipient, people, platfor
             // New bill
             const command = parseBillCommand(text, now());
             if (command) {
+                // In ambient (unmentioned) group chat, ignore casual remarks like "水电费好贵"
+                // that carry neither amounts nor attachments, so normal chat handles them.
+                if (message.direct === false && command.items.length === 0 && images.length === 0) {
+                    return false;
+                }
                 const draft = { period: command.period ?? currentPeriod(now()), items: command.items };
                 const notes = [];
                 if (command.leftover) notes.push(`⚠️ 这部分没看懂，已忽略：${command.leftover}`);
                 if (images.length) {
-                    const note = await addAttachments(draft, images, { usePeriod: !command.period });
+                    const note = await addAttachments(draft, images, { usePeriod: !command.period, typing: message.typing });
                     if (note) notes.push(note);
                 }
 
@@ -212,7 +247,7 @@ export function createBillSkill({ ai, Bill, adapters, recipient, people, platfor
                 const notes = [];
                 if (parsed.complete) draft.items = mergeItems(draft.items, parsed.items);
                 if (images.length) {
-                    const note = await addAttachments(draft, images, { usePeriod: false });
+                    const note = await addAttachments(draft, images, { usePeriod: false, typing: message.typing });
                     if (note) notes.push(note);
                 }
                 saveDraft(key, draft);

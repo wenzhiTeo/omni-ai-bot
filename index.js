@@ -1,7 +1,8 @@
 import config from "./src/config/index.js";
-import { sequelize, Prompt, Message, Reminder, Bill, Setting, initializeDatabase } from "./database/index.js";
+import { sequelize, Prompt, Message, Reminder, Bill, Setting, ChannelPersonality, initializeDatabase } from "./database/index.js";
 import { GeminiService } from "./src/services/gemini.js";
 import { ReminderService } from "./src/services/reminder.js";
+import { createPersonalityService } from "./src/services/personality.js";
 import { createConversationStore } from "./src/core/conversationStore.js";
 import { createRouter } from "./src/core/router.js";
 import { DiscordAdapter } from "./src/adapters/discord/index.js";
@@ -24,8 +25,7 @@ try {
     process.exit(1);
 }
 
-// Both are read on every message, so edits in the admin panel apply immediately
-const getSystemPrompt = async () => (await Prompt.getActive())?.content ?? DEFAULT_PROMPT;
+// Settings are read on every message, so edits in the admin panel apply immediately
 const getSettings = () => Setting.current();
 
 const ai = new GeminiService({
@@ -34,6 +34,20 @@ const ai = new GeminiService({
     maxOutputTokens: config.MAX_OUTPUT_TOKENS,
     getSettings,
 });
+const personalityService = createPersonalityService({
+    ai,
+    Prompt,
+    ChannelPersonality,
+    Setting,
+    defaultPrompt: DEFAULT_PROMPT,
+});
+await personalityService.hydrate();
+
+const getSystemPrompt = (key) => personalityService.getSystemPrompt(key);
+const isPersonalityConfigured = async (key) =>
+    !key.startsWith("discord:") || Boolean(await personalityService.getChannelPersonality(key));
+const canListenAmbient = async (key) =>
+    !key.startsWith("discord:") || await personalityService.canListenAmbient(key);
 const store = createConversationStore(Message, { limit: config.HISTORY_LIMIT });
 
 // Platform adapters, keyed by name. Filled in below.
@@ -49,8 +63,30 @@ const skills = [
         // Sending to a WhatsApp contact must only be triggered from your own WhatsApp
         platforms: ["whatsapp"],
     }),
+    createBillSkill({
+        ai,
+        Bill,
+        adapters,
+        recipient: config.DISCORD_BILL_CHANNEL_ID,
+        fallbackToCurrentChannel: true,
+        allowedUsers: config.DISCORD_BILL_USER_IDS,
+        people: config.BILL_SPLIT,
+        platforms: ["discord"],
+    }),
 ];
-const router = createRouter({ ai, store, getSystemPrompt, getSettings, skills });
+const router = createRouter({
+    ai,
+    store,
+    getSystemPrompt,
+    isPersonalityConfigured,
+    canListenAmbient,
+    getSettings,
+    skills,
+    ambient: {
+        activeWindowMs: config.DISCORD_ACTIVE_WINDOW_MS,
+        cooldownMs: config.DISCORD_AMBIENT_COOLDOWN_MS,
+    },
+});
 // Shared by the /status web page and the Discord /status command
 const getStatus = createStatusCollector({
     adapters,
@@ -58,9 +94,21 @@ const getStatus = createStatusCollector({
     models: { Message, Reminder, Prompt, Setting },
     databasePath: config.DATABASE_PATH,
 });
+const onPauseAmbient = (channelId) => {
+    adapters.get("discord")?.cancelPending(channelId);
+    router.clearAmbientBuffer(`discord:${channelId}`);
+};
+const onPauseAllAmbient = () => {
+    adapters.get("discord")?.cancelAllPending();
+    router.clearAllAmbientBuffers();
+};
+
 const services = {
+    ai,
     reminderService: new ReminderService({ Reminder, adapters }),
     conversationStore: store,
+    personalityService,
+    onPauseAmbient,
     getStatus,
 };
 
@@ -74,7 +122,13 @@ if (adapters.size === 0) {
     console.warn("⚠️ No platform configured (set DISCORD_TOKEN and/or WHATSAPP_PHONE). Only the web server will run.");
 }
 
-startServer(sequelize, { Setting, getStatus });
+const server = startServer({
+    models: { Prompt, Message, Reminder, Bill, Setting, ChannelPersonality },
+    listModels: () => ai.listModels(),
+    onPauseAmbient,
+    onPauseAllAmbient,
+    getStatus,
+});
 
 for (const adapter of adapters.values()) {
     try {
@@ -85,18 +139,39 @@ for (const adapter of adapters.values()) {
     }
 }
 
-setupCronJobs(services, { historyRetentionDays: config.HISTORY_RETENTION_DAYS });
+const scheduler = setupCronJobs(services, { historyRetentionDays: config.HISTORY_RETENTION_DAYS });
 
-// Optional startup announcement on Discord
+let shuttingDown = false;
+async function shutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`🛑 Received ${signal}, shutting down gracefully...`);
+    scheduler?.stop?.();
+    for (const adapter of adapters.values()) adapter.stop?.();
+    await Promise.allSettled([
+        new Promise((resolve) => server.close(resolve)),
+        sequelize.close(),
+    ]);
+    process.exit(0);
+}
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+// Optional startup announcement or first-time personality onboarding on Discord
 const discord = adapters.get("discord");
 if (discord && config.INIT_CHANNEL_ID) {
+    const initKey = `discord:${config.INIT_CHANNEL_ID}`;
     try {
-        const intro = await ai.generate({
-            system: await getSystemPrompt(),
-            text: "简单介绍一下你自己，用一段话",
-        });
-        await discord.send(config.INIT_CHANNEL_ID, `@everyone 🤖 AI assistant is now ONLINE!\n${intro}`);
+        if (personalityService.isConfiguredSync(initKey)) {
+            const intro = await ai.generate({
+                system: await getSystemPrompt(initKey),
+                text: "简单介绍一下你自己，用一段话",
+            });
+            await discord.send(config.INIT_CHANNEL_ID, `@everyone 🤖 AI assistant is now ONLINE!\n${intro}`);
+        } else {
+            await discord.sendOnboarding(config.INIT_CHANNEL_ID);
+        }
     } catch (error) {
-        console.error("❌ Failed to send introduction:", error.message);
+        console.error("❌ Failed to send startup message:", error.message);
     }
 }

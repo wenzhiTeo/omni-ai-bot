@@ -158,3 +158,112 @@ test("a skill that handles a message skips AI chat; otherwise chat runs", async 
     await router.handle(b);
     assert.deepEqual(b.replies, ["chat"]);
 });
+
+test("ambient mode: [SKIP] stays silent and buffers context for the next reply", async () => {
+    const { Message } = await (await import("./helpers.js")).createTestDb();
+    const calls = [];
+    const ai = {
+        async generate(input) {
+            calls.push(input);
+            return calls.length === 1 ? "[SKIP]" : "接话啦";
+        },
+    };
+    const router = createRouter({
+        ai,
+        store: createConversationStore(Message),
+        getSystemPrompt: async () => "SYSTEM",
+        logger: silentLogger,
+    });
+
+    const skipped = incoming({ isGroup: true, direct: false, userName: "Bob", text: "我去拿快递" });
+    await router.handle(skipped);
+    assert.deepEqual(skipped.replies, []);
+    assert.equal(router.stats().handled, 0, "skipped ambient messages do not count as handled");
+    assert.match(calls[0].system, /\[SKIP\]/);
+
+    const next = incoming({ isGroup: true, direct: true, userName: "Ann", text: "他干嘛去了？" });
+    await router.handle(next);
+    assert.deepEqual(next.replies, ["接话啦"]);
+    assert.match(calls[1].text, /Bob: 我去拿快递/);
+    assert.match(calls[1].text, /Ann: 他干嘛去了？/);
+    assert.equal(calls[1].system, "SYSTEM", "direct replies do not inject ambient skip instructions");
+});
+
+test("ambient mode: messages addressing other users are buffered without downloading images or calling AI", async () => {
+    const { Message } = await (await import("./helpers.js")).createTestDb();
+    let aiCalls = 0;
+    let downloads = 0;
+    const router = createRouter({
+        ai: { async generate() { aiCalls++; return "hi"; } },
+        store: createConversationStore(Message),
+        getSystemPrompt: async () => "SYSTEM",
+        logger: silentLogger,
+    });
+
+    const msg = incoming({
+        isGroup: true,
+        direct: false,
+        addressedToOthers: true,
+        userName: "Ann",
+        text: "@Bob 晚饭吃啥",
+        images: [{ mimeType: "image/jpeg", load: async () => { downloads++; return Buffer.from("x"); } }],
+    });
+    await router.handle(msg);
+    assert.equal(aiCalls, 0);
+    assert.equal(downloads, 0, "passive buffering must not download images");
+    assert.deepEqual(msg.replies, []);
+});
+
+test("ambient mode: cooldown limits unsolicited replies, while direct replies open an active window", async () => {
+    const { Message } = await (await import("./helpers.js")).createTestDb();
+    let clock = 10_000;
+    const calls = [];
+    const router = createRouter({
+        ai: { async generate(input) { calls.push(input); return `re:${calls.length}`; } },
+        store: createConversationStore(Message),
+        getSystemPrompt: async () => "SYSTEM",
+        ambient: { activeWindowMs: 120_000, cooldownMs: 90_000 },
+        now: () => clock,
+        logger: silentLogger,
+    });
+
+    // Unsolicited ambient reply starts cooldown
+    const first = incoming({ isGroup: true, direct: false, text: "今天好热" });
+    await router.handle(first);
+    assert.deepEqual(first.replies, ["re:1"]);
+
+    // 30s later: still in cooldown, buffered without calling AI
+    clock += 30_000;
+    const duringCooldown = incoming({ isGroup: true, direct: false, text: "确实很热" });
+    await router.handle(duringCooldown);
+    assert.deepEqual(duringCooldown.replies, []);
+    assert.equal(calls.length, 1);
+
+    // Direct mention bypasses cooldown and opens the active conversation window
+    clock += 10_000;
+    const direct = incoming({ isGroup: true, direct: true, text: "你觉得呢" });
+    await router.handle(direct);
+    assert.deepEqual(direct.replies, ["re:2"]);
+    assert.match(calls[1].text, /确实很热/);
+
+    // 30s after direct reply: inside active window, unmentioned follow-up is allowed immediately
+    clock += 30_000;
+    const followUp = incoming({ isGroup: true, direct: false, text: "那喝冰美式吧" });
+    await router.handle(followUp);
+    assert.deepEqual(followUp.replies, ["re:3"]);
+});
+
+test("ambient mode: model errors stay silent in group chat instead of blurting fallback replies", async () => {
+    const { Message } = await (await import("./helpers.js")).createTestDb();
+    const router = createRouter({
+        ai: { async generate() { throw new Error("503"); } },
+        store: createConversationStore(Message),
+        getSystemPrompt: async () => "SYSTEM",
+        logger: silentLogger,
+    });
+
+    const msg = incoming({ isGroup: true, direct: false, text: "哈哈" });
+    await router.handle(msg);
+    assert.deepEqual(msg.replies, []);
+    assert.equal(router.stats().failed, 1);
+});
