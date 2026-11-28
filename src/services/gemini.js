@@ -83,6 +83,35 @@ export class GeminiService {
         });
         return JSON.parse(response.text ?? "null");
     }
+
+    /**
+     * Queries the Gemini API for chat-capable models available to this API key.
+     * Only invoked on demand (e.g. from /admin "拉取可用模型").
+     * @returns {Promise<{id: string, displayName: string, description: string, inputTokenLimit: number|null, outputTokenLimit: number|null}[]>}
+     */
+    async listModels() {
+        const pager = await this.client.models.list({ config: { pageSize: 100 } });
+        const models = [];
+        for await (const m of pager) {
+            if (!m.supportedActions?.includes("generateContent")) continue;
+            const id = String(m.name ?? "").replace(/^models\//, "");
+            if (!id || /(?:^|-)(?:tts|embedding|imagen|veo|robotics|computer-use)(?:-|$)/i.test(id)) continue;
+            models.push({
+                id,
+                displayName: m.displayName || id,
+                description: m.description || "",
+                inputTokenLimit: m.inputTokenLimit ?? null,
+                outputTokenLimit: m.outputTokenLimit ?? null,
+            });
+        }
+        models.sort((a, b) => {
+            const aGem = a.id.startsWith("gemini-") ? 0 : 1;
+            const bGem = b.id.startsWith("gemini-") ? 0 : 1;
+            if (aGem !== bGem) return aGem - bGem;
+            return a.id.localeCompare(b.id);
+        });
+        return models;
+    }
 }
 
 /** Text + images (or PDFs) -> Gemini parts. `images` are { mimeType, data: Buffer }. */

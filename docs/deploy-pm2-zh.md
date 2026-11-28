@@ -116,8 +116,10 @@ nano .env
 | `INIT_CHANNEL_ID` | **建议留空**，原因见下 |
 | `ADMIN_PASSWORD` | 留空即可，后台通过 SSH 隧道访问（第 8 步） |
 | `WHATSAPP_PHONE` | 要用 WhatsApp 才填：你自己的号码，含国家码，只写数字，例如 `60123456789` |
-| `BILL_RECIPIENT` | 水电费发给谁，格式同上 |
+| `BILL_RECIPIENT` | WhatsApp 水电费发给谁，格式同上 |
 | `BILL_SPLIT` | 分摊人数，默认 `2` |
+| `DISCORD_AMBIENT_MODE` | 可选，设为 `true` 开启 Discord 群聊免 `@` 自然旁听（需频道先通过 `/personality` 确认个性） |
+| `DISCORD_AMBIENT_CHANNEL_IDS` | 可选，限制开启旁听模式的 Discord 频道 ID（逗号分隔；留空对所有非黑名单频道生效） |
 
 `.env.example` 里其他带示例值的行（比如 `BLACKLISTED_CHANNEL_IDS=channel_id_1,channel_id_2`）不用的话要删掉或清空。
 
@@ -149,7 +151,7 @@ node index.js
 ✅ Database ready
 ✅ Express server running on port 3000
 ✅ Discord bot ready: 你的机器人名字#1234
-✅ Registered 6 commands
+✅ Registered 9 commands
 ```
 
 去 Discord 里 @ 机器人说句话，确认它会回复。

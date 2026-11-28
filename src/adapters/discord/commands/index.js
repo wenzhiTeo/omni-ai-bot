@@ -6,6 +6,8 @@ import { remindersCommand } from './reminders.js';
 import { clearRemindersCommand } from './clear-reminders.js';
 import { resetCommand } from './reset.js';
 import { statusCommand } from './status.js';
+import { personalityCommand } from './personality.js';
+import { listenCommand } from './listen.js';
 
 export const commands = [
     pingCommand,
@@ -14,7 +16,9 @@ export const commands = [
     remindersCommand,
     clearRemindersCommand,
     resetCommand,
-    statusCommand
+    statusCommand,
+    personalityCommand,
+    listenCommand
 ];
 
 export const commandMap = new Map(

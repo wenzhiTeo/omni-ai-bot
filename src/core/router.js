@@ -15,6 +15,9 @@
  * @property {string} userId
  * @property {string} [userName]
  * @property {boolean} [isGroup]      several people share this conversation
+ * @property {boolean} [direct]       false for unsolicited ambient group chatter (defaults to true)
+ * @property {boolean} [addressedToOthers] true when explicitly mentioning other members without the bot
+ * @property {boolean} [prefixedText] true when `text` already carries speaker prefixes
  * @property {string} [text]
  * @property {IncomingImage[]} [images]
  * @property {(text: string) => Promise<unknown>} reply
@@ -28,6 +31,16 @@ const ERROR_REPLIES = [
 ];
 
 const IMAGE_FAILED_REPLY = "图片没能下载下来，可以再发一次吗？🥺";
+const UNCONFIGURED_TIP = "\n\n_💡 本频道尚未设定我的个性，目前只在 `@我` 时回复；发送 `/personality` 可挑选或定制个性并开启群聊自然参与。_";
+
+const AMBIENT_GUIDANCE = [
+    "你现在在一个群聊频道里，这条最新消息没有专门 @ 你。",
+    "请像群里的普通真人朋友一样自然决定要不要搭话：",
+    "- 如果大家在聊适合你接梗、回答、关心或参与的话题（或刚才正在和你连续聊天），就简短自然地回复（保持你原本的个性，不要长篇大论）。",
+    "- 如果大家只是在互相交代私事、闲聊无关内容、或没什么需要你接话的，请只回复 [SKIP]（不要带其他任何文字）。",
+].join("\n");
+
+const isSkipReply = (text) => /^\[?SKIP\]?$/i.test(text.replace(/[。.!！\s]/g, ""));
 
 /**
  * A skill gets first look at each message, before AI chat.
@@ -39,15 +52,53 @@ const IMAGE_FAILED_REPLY = "图片没能下载下来，可以再发一次吗？�
 
 /**
  * @param {object} options
+ * @param {(key: string) => Promise<string>} options.getSystemPrompt
+ * @param {(key: string) => boolean | Promise<boolean>} [options.isPersonalityConfigured]
+ * @param {(key: string) => boolean | Promise<boolean>} [options.canListenAmbient]
  * @param {() => Promise<{historyLimit?: number} | null>} [options.getSettings]
  *        read on every message; historyLimit overrides the store's default
  * @param {Skill[]} [options.skills]
+ * @param {{ maxBuffer?: number, activeWindowMs?: number, cooldownMs?: number }} [options.ambient]
+ * @param {() => number} [options.now]
  */
-export function createRouter({ ai, store, getSystemPrompt, getSettings = async () => null, skills = [], logger = console }) {
+export function createRouter({
+    ai,
+    store,
+    getSystemPrompt,
+    isPersonalityConfigured = () => true,
+    canListenAmbient = (key) => isPersonalityConfigured(key),
+    getSettings = async () => null,
+    skills = [],
+    ambient = {},
+    now = () => Date.now(),
+    logger = console,
+}) {
+    const maxBuffer = ambient.maxBuffer ?? 15;
+    const activeWindowMs = ambient.activeWindowMs ?? 120_000;
+    const cooldownMs = ambient.cooldownMs ?? 90_000;
+
     // One message at a time per conversation, so history stays in order.
     const queues = new Map();
+    // In-memory passive group context (zero disk I/O, never downloads images).
+    const ambientBuffers = new Map();
+    const lastActiveAt = new Map();
+    const lastAmbientReplyAt = new Map();
     // Since this process started, shown on the /status page
     const stats = { handled: 0, failed: 0, lastError: null };
+
+    function bufferAmbient(key, message, text) {
+        const count = message.images?.length ?? 0;
+        const marker = count > 1 ? `[${count}张图片]` : count === 1 ? "[图片]" : "";
+        const raw = [text, marker].filter(Boolean).join(" ");
+        if (!raw) return;
+        const line = message.isGroup && !message.prefixedText && message.userName
+            ? `${message.userName}: ${raw}`
+            : raw;
+        const list = ambientBuffers.get(key) ?? [];
+        list.push(line);
+        if (list.length > maxBuffer) list.splice(0, list.length - maxBuffer);
+        ambientBuffers.set(key, list);
+    }
 
     function enqueue(key, task) {
         const previous = queues.get(key) ?? Promise.resolve();
@@ -61,10 +112,31 @@ export function createRouter({ ai, store, getSystemPrompt, getSettings = async (
 
     async function process(message, key) {
         for (const skill of skills) {
-            if (await skill.handle(message, { key })) return;
+            if (await skill.handle(message, { key })) return true;
         }
 
-        await message.typing?.().catch(() => {});
+        const isDirect = message.direct !== false;
+        const text = message.text?.trim() ?? "";
+        const ts = now();
+        const inActiveWindow = lastActiveAt.has(key) && ts - lastActiveAt.get(key) <= activeWindowMs;
+
+        if (!isDirect) {
+            // Defense in depth: never passively listen or reply when paused or unconfigured
+            if (!(await canListenAmbient(key))) return false;
+            if (message.addressedToOthers) {
+                bufferAmbient(key, message, text);
+                return false;
+            }
+            const inCooldown = lastAmbientReplyAt.has(key) && ts - lastAmbientReplyAt.get(key) < cooldownMs;
+            if (!inActiveWindow && inCooldown) {
+                bufferAmbient(key, message, text);
+                return false;
+            }
+        }
+
+        const configured = Boolean(await isPersonalityConfigured(key));
+
+        if (isDirect) await message.typing?.().catch(() => {});
 
         const images = [];
         for (const image of message.images ?? []) {
@@ -75,26 +147,48 @@ export function createRouter({ ai, store, getSystemPrompt, getSettings = async (
             }
         }
 
-        const text = message.text?.trim() ?? "";
         if (!text && images.length === 0) {
-            if (message.images?.length) await message.reply(IMAGE_FAILED_REPLY);
-            return;
+            if (isDirect && message.images?.length) await message.reply(IMAGE_FAILED_REPLY);
+            return isDirect && Boolean(message.images?.length);
         }
 
-        const userText = message.isGroup && text && message.userName
+        const userText = message.isGroup && text && message.userName && !message.prefixedText
             ? `${message.userName}: ${text}`
             : text;
 
-        const [system, settings] = await Promise.all([getSystemPrompt(), getSettings()]);
+        const buffered = ambientBuffers.get(key) ?? [];
+        const promptText = buffered.length
+            ? `（以下是频道里刚才的群聊上下文，你当时没有发言）：\n${buffered.join("\n")}\n\n（最新消息）：\n${userText}`
+            : userText;
+
+        const [baseSystem, settings] = await Promise.all([getSystemPrompt(key), getSettings()]);
+        const system = isDirect
+            ? baseSystem
+            : [baseSystem, AMBIENT_GUIDANCE].filter(Boolean).join("\n\n");
         const history = await store.history(key, settings?.historyLimit);
 
-        const answer = (await ai.generate({ system, history, text: userText, images })).trim();
+        const answer = (await ai.generate({ system, history, text: promptText, images })).trim();
         if (!answer) throw new Error("Model returned an empty response");
 
+        if (!isDirect && isSkipReply(answer)) {
+            bufferAmbient(key, message, text);
+            return false;
+        }
+
+        ambientBuffers.delete(key);
+
         // Images are not kept in history, only a marker that one was sent.
-        const historyText = [userText, images.length ? "[图片]" : ""].filter(Boolean).join(" ");
+        const imageMarker = images.length > 1 ? `[${images.length}张图片]` : images.length === 1 ? "[图片]" : "";
+        const turnText = [userText, imageMarker].filter(Boolean).join(" ");
+        const historyText = buffered.length ? `${buffered.join("\n")}\n${turnText}` : turnText;
         await store.append(key, historyText, answer);
-        await message.reply(answer);
+        const outgoing = message.isGroup && !configured ? `${answer}${UNCONFIGURED_TIP}` : answer;
+        await message.reply(outgoing);
+
+        const repliedAt = now();
+        if (isDirect || inActiveWindow) lastActiveAt.set(key, repliedAt);
+        else lastAmbientReplyAt.set(key, repliedAt);
+        return true;
     }
 
     return {
@@ -103,14 +197,16 @@ export function createRouter({ ai, store, getSystemPrompt, getSettings = async (
             const key = `${message.platform}:${message.conversationId}`;
             return enqueue(key, async () => {
                 try {
-                    await process(message, key);
-                    stats.handled++;
+                    const handled = await process(message, key);
+                    if (handled) stats.handled++;
                 } catch (error) {
                     stats.failed++;
                     stats.lastError = { at: new Date().toISOString(), message: errorSummary(error) };
                     logger.error("❌ Message handling failed:", error);
-                    const fallback = ERROR_REPLIES[Math.floor(Math.random() * ERROR_REPLIES.length)];
-                    await message.reply(fallback).catch(() => {});
+                    if (message.direct !== false) {
+                        const fallback = ERROR_REPLIES[Math.floor(Math.random() * ERROR_REPLIES.length)];
+                        await message.reply(fallback).catch(() => {});
+                    }
                 }
             });
         },
@@ -118,6 +214,18 @@ export function createRouter({ ai, store, getSystemPrompt, getSettings = async (
         /** @returns {{handled: number, failed: number, lastError: {at: string, message: string} | null}} */
         stats() {
             return { ...stats };
+        },
+
+        /** Clears buffered passive context and active window for a channel (e.g. when pausing ambient listening). */
+        clearAmbientBuffer(key) {
+            ambientBuffers.delete(key);
+            lastActiveAt.delete(key);
+        },
+
+        /** Clears buffered passive context and active windows across all channels (global brake). */
+        clearAllAmbientBuffers() {
+            ambientBuffers.clear();
+            lastActiveAt.clear();
         },
     };
 }

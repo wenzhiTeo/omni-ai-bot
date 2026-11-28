@@ -1,10 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import express from "express";
-import AdminJS from "adminjs";
-import AdminJSExpress from "@adminjs/express";
-import * as AdminJSSequelize from "@adminjs/sequelize";
 import config from "./config/index.js";
+import { adminRoutes } from "./adminRoutes.js";
 
 const safeEqual = (a, b) => {
     const left = Buffer.from(a);
@@ -13,7 +11,7 @@ const safeEqual = (a, b) => {
 };
 
 /**
- * Protects the admin panel.
+ * Protects the admin panel and status page.
  * - ADMIN_PASSWORD set: HTTP Basic auth.
  * - not set: only direct requests from this machine (anything that came through
  *   a tunnel or reverse proxy carries a forwarding header and is rejected).
@@ -58,61 +56,19 @@ export function statusRoutes({ getStatus, guard }) {
     return router;
 }
 
-const noAccess = { isAccessible: false };
-
 /**
- * Admin page for the single settings row: edit only, no create/delete, Chinese field help.
- * @param {import("sequelize").ModelStatic<any>} Setting
- */
-export function settingResource(Setting) {
-    return {
-        resource: Setting,
-        options: {
-            navigation: { name: "配置", icon: "Settings" },
-            actions: { new: noAccess, delete: noAccess, bulkDelete: noAccess },
-            listProperties: ["model_name", "temperature", "max_output_tokens", "history_limit", "updatedAt"],
-            editProperties: ["model_name", "temperature", "max_output_tokens", "history_limit"],
-            properties: {
-                model_name: {
-                    description: "Gemini 模型名，例如 gemini-2.5-flash、gemini-2.5-pro。填错了机器人会回复出错消息，看日志里的报错。",
-                },
-                temperature: {
-                    description: "0 到 2。越高回答越随机、越有个性；越低越稳定。默认 0.9。",
-                },
-                max_output_tokens: {
-                    description: "单条回复最多的 token 数（1 到 65536）。回复经常被截断就调大。",
-                },
-                history_limit: {
-                    description: "每次带给模型的历史消息条数（0 到 200，一问一答算 2 条）。0 = 不带记忆。越大越费 token。",
-                },
-                updatedAt: { isVisible: { list: true, show: true, edit: false, filter: false } },
-            },
-        },
-    };
-}
-
-/**
- * @param {import("sequelize").Sequelize} dbInstance
+ * Starts the lightweight Express web server (/health, /status, /admin).
+ *
  * @param {object} [options]
  * @param {{path: string, router: express.Router}[]} [options.routes] extra routers, e.g. platform webhooks
- * @param {import("sequelize").ModelStatic<any>} [options.Setting] gets a customised admin page
+ * @param {{ Setting, ChannelPersonality, Prompt, Message, Reminder, Bill }} [options.models]
+ * @param {() => Promise<object[]>} [options.listModels]
+ * @param {(channelId: string) => void} [options.onPauseAmbient]
+ * @param {() => void} [options.onPauseAllAmbient]
  * @param {() => Promise<object>} [options.getStatus] enables the /status page
+ * @returns {import("node:http").Server}
  */
-export default function startServer(dbInstance, { routes = [], Setting, getStatus } = {}) {
-    AdminJS.registerAdapter(AdminJSSequelize);
-
-    const admin = new AdminJS({
-        databases: [dbInstance],
-        // Resources listed here replace the plain version AdminJS builds from the database
-        resources: Setting ? [settingResource(Setting)] : [],
-        rootPath: "/admin",
-        branding: {
-            companyName: "AI Bot",
-            logo: false,
-            withMadeWithLove: false,
-        }
-    });
-
+export default function startServer({ routes = [], models, listModels, onPauseAmbient, onPauseAllAmbient, getStatus } = {}) {
     const app = express();
 
     app.get("/health", (req, res) => {
@@ -124,12 +80,12 @@ export default function startServer(dbInstance, { routes = [], Setting, getStatu
 
     const guard = adminGuard({ user: config.ADMIN_USER, password: config.ADMIN_PASSWORD });
     if (getStatus) app.use(statusRoutes({ getStatus, guard }));
-    app.use(admin.options.rootPath, guard, AdminJSExpress.buildRouter(admin));
+    if (models) app.use("/admin", guard, adminRoutes({ models, listModels, onPauseAmbient, onPauseAllAmbient }));
 
-    app.listen(config.ADMIN_PORT, () => {
+    return app.listen(config.ADMIN_PORT, () => {
         console.log(`✅ Express server running on port ${config.ADMIN_PORT}`);
         const access = config.ADMIN_PASSWORD ? "" : " (local-only, set ADMIN_PASSWORD for remote access)";
-        console.log(`📊 Admin: http://localhost:${config.ADMIN_PORT}/admin${access}`);
+        if (models) console.log(`📊 Admin: http://localhost:${config.ADMIN_PORT}/admin${access}`);
         if (getStatus) console.log(`🩺 Status: http://localhost:${config.ADMIN_PORT}/status${access}`);
     });
 }

@@ -1,5 +1,6 @@
 import { Routes, REST } from 'discord.js';
 import { commands, commandMap } from './commands/index.js';
+import { handlePersonalityInteraction } from './personalityFlow.js';
 
 class CommandHandler {
     constructor(client, token) {
@@ -49,6 +50,21 @@ class CommandHandler {
 
     setupListeners(services) {
         this.client.on('interactionCreate', async interaction => {
+            if (interaction.isButton?.() || interaction.isModalSubmit?.()) {
+                try {
+                    await handlePersonalityInteraction(interaction, services);
+                } catch (error) {
+                    console.error('❌ Personality interaction failed:', error);
+                    const errorMessage = { content: '❌ 操作失败，请重试。' };
+                    if (interaction.replied || interaction.deferred) {
+                        await interaction.followUp(errorMessage).catch(() => {});
+                    } else {
+                        await interaction.reply(errorMessage).catch(() => {});
+                    }
+                }
+                return;
+            }
+
             if (!interaction.isChatInputCommand()) return;
 
             const command = this.commands.get(interaction.commandName);

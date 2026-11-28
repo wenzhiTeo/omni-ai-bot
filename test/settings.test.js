@@ -64,3 +64,29 @@ test("GeminiService falls back to constructor values without settings", async ()
     assert.equal(requests[0].config.temperature, 0.9);
     assert.equal(requests[0].config.maxOutputTokens, 100);
 });
+
+test("GeminiService.listModels filters to chat-capable models, strips models/ prefix, and sorts Gemini first", async () => {
+    const service = new GeminiService({ apiKey: "x", model: "env-model", maxOutputTokens: 100 });
+    const raw = [
+        { name: "models/gemma-4-31b-it", displayName: "Gemma 4", supportedActions: ["generateContent"], outputTokenLimit: 32768 },
+        { name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro", supportedActions: ["generateContent"], outputTokenLimit: 65536 },
+        { name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash", supportedActions: ["generateContent"], outputTokenLimit: 65536 },
+        { name: "models/gemini-2.5-flash-preview-tts", displayName: "TTS", supportedActions: ["generateContent"] },
+        { name: "models/text-embedding-004", displayName: "Embed", supportedActions: ["embedContent"] },
+    ];
+    service.client = {
+        models: {
+            async list() {
+                return {
+                    async *[Symbol.asyncIterator]() {
+                        for (const item of raw) yield item;
+                    },
+                };
+            },
+        },
+    };
+
+    const models = await service.listModels();
+    assert.deepEqual(models.map((m) => m.id), ["gemini-2.5-flash", "gemini-2.5-pro", "gemma-4-31b-it"]);
+    assert.equal(models[0].outputTokenLimit, 65536);
+});

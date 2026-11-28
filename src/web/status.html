@@ -241,7 +241,7 @@ function renderSystem(sys, proc, levels) {
     m.swapTotalBytes === 0 && statusCard("Swap", levels.swap, "未开启", "见部署文档第 1 步"),
     statusCard("负载（1 / 5 / 15 分钟）", levels.load, `${l1} / ${l5} / ${l15}`, `${sys.cpus} 个 CPU`),
     card("服务器已运行", duration(sys.uptimeSec), sys.platform),
-    card("机器人进程内存", bytes(proc.rssBytes), `heap ${bytes(proc.heapUsedBytes)} · pm2 超过 600 MB 会自动重启`),
+    card("机器人进程内存", bytes(proc.rssBytes), `heap ${bytes(proc.heapUsedBytes)} · pm2 超过 450 MB 会自动重启`),
     card("机器人已运行", duration(proc.uptimeSec), `Node ${proc.node} · PID ${proc.pid}`),
   ];
   return section("服务器", h("div", { class: "meters" }, meters), h("div", { class: "grid" }, cards));

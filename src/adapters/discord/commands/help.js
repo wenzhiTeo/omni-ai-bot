@@ -43,6 +43,16 @@ export const helpCommand = {
                     inline: true
                 },
                 {
+                    name: '🎭 /personality',
+                    value: "Choose or customize this channel's bot personality and group listening",
+                    inline: true
+                },
+                {
+                    name: '🛑 /listen',
+                    value: 'Pause (`off`), resume (`on`), or check (`status`) passive group listening',
+                    inline: true
+                },
+                {
                     name: '❓ /help',
                     value: 'Show this help message',
                     inline: true

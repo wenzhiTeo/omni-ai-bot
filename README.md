@@ -4,11 +4,12 @@ A Discord bot powered by Google Gemini AI with intelligent conversation, schedul
 
 ## 🎯 Key Features
 
-- **🤖 AI Chat**: Natural conversations using Google Gemini
-- **📷 Image Analysis**: Upload images for AI-powered analysis
-- **💸 Utility Bills (WhatsApp)**: Split monthly bills from text or bill photos and send the result to a contact
+- **🤖 AI Chat**: Natural conversations using Google Gemini, with optional human-like ambient group participation and DMs on Discord
+- **🎭 Per-Channel Personality**: Onboard with Top 3 presets or let Gemini flesh out a custom soul via `/personality` before passive listening turns on
+- **📷 Image & PDF Analysis**: Upload images or PDFs for AI analysis, with burst multi-photo coalescing
+- **💸 Utility Bills (WhatsApp & Discord)**: Split monthly bills from text, photos, or PDFs (WhatsApp sends to `BILL_RECIPIENT`; Discord posts to the current or configured channel)
 - **⏰ Scheduled Reminders**: Set timed messages that auto-send
-- **🛠️ Web Management**: Browser-based bot configuration
+- **🛠️ Lightweight Web Admin**: Zero-dependency built-in panel (model settings + on-demand Gemini model fetcher, global & per-channel listening kill-switches, prompts, history, bills)
 
 ## 🚀 Quick Start
 
@@ -76,6 +77,8 @@ A Discord bot powered by Google Gemini AI with intelligent conversation, schedul
 /reminders               # List all your active reminders
 /clear-reminders         # Clear all your active reminders
 /reset                   # Clear the bot's memory of this channel
+/personality             # Pick Top 3 presets or craft a custom AI soul for this channel
+/listen off|on|status    # Pause/resume/check passive group listening (keeps personality; @mention still works)
 /status                  # Bot & server status, only you see it (server managers only)
 ```
 
@@ -119,13 +122,13 @@ Anything else is normal AI chat. Sent bills are stored in the `bills` table.
 
 ### Admin Panel
 
-Visit `http://localhost:3000/admin` to:
+Visit `http://localhost:3000/admin` (zero-dependency built-in panel, protected by the same local-only / `ADMIN_PASSWORD` guard as `/status`) to:
 
-- **📝 Manage Prompts**: Create and edit AI personality styles
-- **🎛️ Model Settings**: Change the Gemini model, temperature, reply length and memory size under *Settings*
-- **🔄 Live Updates**: Prompt and settings changes apply to the next message, no restart
-- **💬 History & Reminders**: Browse stored conversations and pending reminders
-- **⚙️ Database Management**: Browse and manage all stored data
+- **🎛️ Model Settings & Master Switch**: Change the Gemini model (with an on-demand **Fetch available models** button querying the Gemini API), temperature, reply length, history limit, and the global passive-listening emergency brake
+- **📢 Channels & Listening**: View per-channel Discord personalities and toggle passive listening per channel with one click
+- **📝 Prompts**: Create, edit, and activate global default prompts (used by WhatsApp)
+- **🔄 Live Updates**: Every setting, listening toggle, and prompt edit applies on the next message, no restart
+- **💬 History, Reminders & Bills**: Filter/clear conversation history and manage reminders and bills
 
 ### Status Page
 
@@ -172,10 +175,11 @@ src/adapters/<platform>/     everything platform-specific (discord, whatsapp)
 src/skills/                  features that run before AI chat (bills)
 src/core/router.js           platform-independent message handling
 src/core/conversationStore.js  chat history per conversation, stored in SQLite
-src/services/                gemini.js (stateless AI client), reminder.js (DB-backed reminders)
+src/services/                gemini.js (stateless AI client), personality.js (channel souls), reminder.js (DB-backed reminders)
 src/server.js                Express: /health, /status, /admin, platform webhooks
-src/web/status.html          the status page (no build step)
-database/models/             Prompt, Message, Reminder, Bill, Setting
+src/adminRoutes.js           lightweight /admin JSON API
+src/web/                     status.html, admin.html (zero-dependency pages, no build step)
+database/models/             Prompt, ChannelPersonality, Message, Reminder, Bill, Setting
 test/                        `npm test`
 ```
 
@@ -200,7 +204,7 @@ Step-by-step pm2 guide (Chinese): [docs/deploy-pm2-zh.md](docs/deploy-pm2-zh.md)
 | **Bot**       | Discord.js         | Discord API integration     |
 | **AI**        | Google Gemini  | Natural language processing |
 | **Database**  | SQLite + Sequelize | Data storage                |
-| **Admin**     | AdminJS            | Web management interface    |
+| **Admin**     | Built-in HTML + Express | Zero-dependency lightweight admin UI |
 | **Scheduler** | node-cron          | Reminder system             |
 | **Server**    | Express.js         | Web service                 |
 

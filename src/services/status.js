@@ -77,7 +77,7 @@ export function createStatusCollector({ adapters, router, models, databasePath }
 // [warning, critical] thresholds. memory/swap/disk: percent used. load: 5-minute load per CPU.
 const LIMITS = { memory: [80, 90], swap: [50, 80], disk: [85, 95], load: [0.8, 1.5] };
 // ecosystem.config.cjs max_memory_restart
-const PM2_RESTART_BYTES = 600 * 1024 * 1024;
+const PM2_RESTART_BYTES = 450 * 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RANK = { good: 0, warning: 1, critical: 2 };
 
@@ -142,7 +142,7 @@ export function assess({ bot, process: proc, system, data }, now = Date.now()) {
     }
 
     if (proc.rssBytes > PM2_RESTART_BYTES * 0.75) {
-        add("warning", `机器人进程占用 ${bytes(proc.rssBytes)}，接近 pm2 自动重启线 600 MB`);
+        add("warning", `机器人进程占用 ${bytes(proc.rssBytes)}，接近 pm2 自动重启线 450 MB`);
     }
 
     problems.sort((a, b) => RANK[b.level] - RANK[a.level]);

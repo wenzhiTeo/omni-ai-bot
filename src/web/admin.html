@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Bot 管理后台</title>
+<style>
+  :root {
+    --page: #f9f9f7;
+    --surface: #fcfcfb;
+    --surface-2: #f2f1ec;
+    --ink: #0b0b0b;
+    --ink-2: #52514e;
+    --muted: #898781;
+    --hairline: #e1e0d9;
+    --border: rgba(11, 11, 11, 0.11);
+    --accent: #2a78d6;
+    --good: #0ca30c;
+    --warning: #fab219;
+    --critical: #d03b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0d0d0d;
+      --surface: #1a1a19;
+      --surface-2: #242422;
+      --ink: #f0efec;
+      --ink-2: #c3c2b7;
+      --muted: #898781;
+      --hairline: #2c2c2a;
+      --border: rgba(255, 255, 255, 0.11);
+      --accent: #3987e5;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--ink);
+    font: 14px/1.55 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  main { max-width: 1000px; margin: 0 auto; padding: 22px 16px 56px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  h2 { font-size: 14px; font-weight: 600; color: var(--ink-2); margin: 0 0 10px; }
+  .meta { margin-left: auto; display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--ink-2); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  button, input, textarea, select { font: inherit; color: var(--ink); }
+  button {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 7px;
+    padding: 6px 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  button:hover { border-color: var(--muted); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.primary:hover { filter: brightness(1.06); }
+  button.danger { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 40%, var(--border)); }
+  button.danger:hover { background: color-mix(in srgb, var(--critical) 10%, var(--surface)); }
+  button.sm { padding: 4px 9px; font-size: 12px; }
+
+  input[type="text"], input[type="number"], textarea, select {
+    width: 100%; background: var(--surface); border: 1px solid var(--border);
+    border-radius: 7px; padding: 7px 10px; outline: none;
+  }
+  input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+  textarea { min-height: 120px; resize: vertical; line-height: 1.5; }
+
+  .tabs {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    border-bottom: 1px solid var(--hairline); padding-bottom: 10px; margin-bottom: 18px;
+  }
+  .tab {
+    background: transparent; border: 1px solid transparent; padding: 6px 12px;
+    border-radius: 8px; color: var(--ink-2); font-weight: 500;
+  }
+  .tab:hover { background: var(--surface-2); color: var(--ink); border-color: transparent; }
+  .tab.active { background: var(--surface); border-color: var(--border); color: var(--ink); font-weight: 600; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px; margin-bottom: 12px;
+  }
+  .banner {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    border-left: 4px solid var(--good);
+  }
+  .banner.paused { border-left-color: var(--critical); }
+  .banner-title { font-weight: 600; font-size: 15px; }
+  .help { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600;
+    padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2);
+  }
+  .badge.good { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--border)); }
+  .badge.warn { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 50%, var(--border)); }
+  .badge.crit { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 45%, var(--border)); }
+
+  .switch {
+    position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;
+  }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .slider {
+    width: 42px; height: 24px; border-radius: 999px; background: var(--hairline);
+    position: relative; transition: background 0.15s ease; flex-shrink: 0;
+  }
+  .slider::after {
+    content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%;
+    background: #fff; top: 3px; left: 3px; transition: transform 0.15s ease;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.25);
+  }
+  .switch input:checked + .slider { background: var(--good); }
+  .switch input:checked + .slider::after { transform: translateX(18px); }
+
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+  .field label { display: block; font-weight: 600; font-size: 13px; margin-bottom: 5px; }
+  .input-row { display: flex; gap: 8px; align-items: stretch; }
+  .input-row input { flex: 1; min-width: 0; }
+  .model-picker {
+    margin-top: 8px; padding: 10px 12px; border-radius: 8px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .model-picker-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; }
+  .row-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+  .row-title { font-weight: 600; font-size: 15px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--ink-2); }
+  pre.body {
+    margin: 10px 0 0; padding: 10px 12px; background: var(--surface-2); border-radius: 8px;
+    white-space: pre-wrap; word-break: break-word; font: 13px/1.5 inherit; color: var(--ink);
+  }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .toolbar select { width: auto; min-width: 240px; }
+  .empty { text-align: center; color: var(--muted); padding: 28px 12px; }
+  .pager { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; font-size: 13px; color: var(--ink-2); }
+
+  dialog {
+    background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+    border-radius: 12px; padding: 18px 20px; width: min(620px, calc(100vw - 24px));
+    box-shadow: 0 16px 48px rgba(0,0,0,0.28);
+  }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+  dialog h3 { margin: 0 0 14px; font-size: 16px; }
+  .dialog-fields { display: flex; flex-direction: column; gap: 12px; }
+
+  #toast {
+    position: fixed; right: 16px; bottom: 16px; z-index: 999;
+    background: var(--ink); color: var(--page); padding: 9px 14px; border-radius: 8px;
+    font-size: 13px; font-weight: 500; opacity: 0; pointer-events: none;
+    transition: opacity 0.18s ease; max-width: min(360px, calc(100vw - 32px));
+  }
+  #toast.show { opacity: 0.95; }
+  #toast.error { background: var(--critical); color: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>🛠️ AI Bot 管理后台</h1>
+    <div class="meta">
+      <a href="/status">🩺 状态页</a>
+      <button id="refreshBtn" type="button" class="sm">刷新</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs"></nav>
+  <div id="view"></div>
+</main>
+
+<dialog id="modal">
+  <form id="modalForm" method="dialog">
+    <h3 id="modalTitle"></h3>
+    <div id="modalBody" class="dialog-fields"></div>
+    <div class="actions" style="justify-content:flex-end">
+      <button type="button" id="modalCancel">取消</button>
+      <button type="submit" class="primary" id="modalSubmit">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+const TABS = [
+  { id: "settings", label: "⚙️ 模型与总开关" },
+  { id: "channels", label: "📢 频道与监听" },
+  { id: "prompts", label: "🎭 个性提示词" },
+  { id: "messages", label: "💬 对话历史" },
+  { id: "reminders", label: "⏰ 定时提醒" },
+  { id: "bills", label: "💸 水电费账单" },
+];
+
+const state = {
+  tab: "settings",
+  settings: null,
+  availableModels: null,
+  modelsFetchedAt: null,
+  msgKey: "",
+  msgOffset: 0,
+  msgLimit: 40,
+};
+
+/** Safe DOM builder: strings always become text nodes (XSS-safe). */
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on") && typeof v === "function") {
+      el.addEventListener(k.slice(2).toLowerCase(), v);
+    } else if (k === "checked" || k === "disabled" || k === "selected" || k === "required") {
+      el[k] = Boolean(v);
+    } else if (k === "value") {
+      el.value = v;
+    } else {
+      el.setAttribute(k, v === true ? "" : String(v));
+    }
+  }
+  for (const c of children.flat()) {
+    if (c === undefined || c === null || c === false) continue;
+    el.append(c instanceof Node ? c : String(c));
+  }
+  return el;
+}
+
+let toastTimer;
+function toast(text, isError = false) {
+  const el = document.getElementById("toast");
+  el.textContent = text;
+  el.className = "show" + (isError ? " error" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = ""; }, 2600);
+}
+
+async function api(path, options = {}) {
+  const init = {
+    cache: "no-store",
+    headers: options.body ? { "Content-Type": "application/json" } : {},
+    ...options,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  };
+  const res = await fetch("/admin/api" + path, init);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
+  return data;
+}
+
+const clock = (iso) => iso ? new Date(iso).toLocaleString("zh-CN", { hour12: false }) : "—";
+const rm = (cents) => `RM${(Math.floor(cents / 100))}.${String(Math.abs(cents % 100)).padStart(2, "0")}`;
+
+function toggleSwitch(checked, label, onChange) {
+  return h("label", { class: "switch" },
+    h("input", { type: "checkbox", checked, onChange: (e) => onChange(e.target.checked, e.target) }),
+    h("span", { class: "slider" }),
+    label && h("span", null, label),
+  );
+}
+
+function globalBrakeBanner(settings) {
+  const enabled = settings ? Boolean(settings.ambient_listening_enabled) : true;
+  return h("div", { class: "card banner" + (enabled ? "" : " paused") },
+    h("div", null,
+      h("div", { class: "banner-title" },
+        enabled ? "✅ 群聊被动监听总开关：开启" : "🛑 群聊被动监听总开关：已全局急刹"),
+      h("div", { class: "help" },
+        enabled
+          ? "已设定个性的 Discord 频道可按单频道开关进行被动旁听；关闭此处可一键全局暂停（立即生效，无需重启）。"
+          : "所有 Discord 频道目前均已暂停被动监听，只能通过主动 @机器人 触发（保留各频道已设定的个性）。"),
+    ),
+    toggleSwitch(enabled, enabled ? "开启中" : "已急刹", async (next, input) => {
+      input.disabled = true;
+      try {
+        state.settings = await api("/settings", { method: "PUT", body: { ambient_listening_enabled: next } });
+        toast(next ? "已恢复全局群聊被动监听" : "🛑 已全局暂停所有群聊被动监听");
+        renderCurrentTab();
+      } catch (err) {
+        input.checked = !next;
+        toast(err.message, true);
+      } finally {
+        input.disabled = false;
+      }
+    }),
+  );
+}
+
+// --- Modal helper ---
+const modal = document.getElementById("modal");
+let modalOnSubmit = null;
+document.getElementById("modalCancel").addEventListener("click", () => modal.close());
+document.getElementById("modalForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!modalOnSubmit) return modal.close();
+  const btn = document.getElementById("modalSubmit");
+  btn.disabled = true;
+  try {
+    await modalOnSubmit();
+    modal.close();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+function openModal(title, fields, onSubmit) {
+  document.getElementById("modalTitle").textContent = title;
+  document.getElementById("modalBody").replaceChildren(...fields);
+  modalOnSubmit = onSubmit;
+  modal.showModal();
+}
+
+// --- Tab 1: Settings ---
+async function renderSettings(container) {
+  const s = await api("/settings");
+  state.settings = s;
+  if (!s) {
+    container.replaceChildren(h("div", { class: "card empty" }, "Settings 表为空，请重启机器人初始化。"));
+    return;
+  }
+
+  const modelInput = h("input", { type: "text", value: s.model_name, required: true });
+  const tempInput = h("input", { type: "number", step: "0.05", min: "0", max: "2", value: s.temperature, required: true });
+  const tokensInput = h("input", { type: "number", step: "1", min: "1", max: "65536", value: s.max_output_tokens, required: true });
+  const historyInput = h("input", { type: "number", step: "1", min: "0", max: "200", value: s.history_limit, required: true });
+
+  const pickerSlot = h("div");
+  function renderModelPicker() {
+    if (!state.availableModels) {
+      pickerSlot.replaceChildren();
+      return;
+    }
+    const list = state.availableModels;
+    const current = modelInput.value.trim();
+    const hasCurrent = list.some((m) => m.id === current);
+    const select = h("select", {
+      onChange: (e) => {
+        if (!e.target.value) return;
+        modelInput.value = e.target.value;
+        const chosen = list.find((m) => m.id === e.target.value);
+        if (chosen?.outputTokenLimit && Number(tokensInput.value) > chosen.outputTokenLimit) {
+          tokensInput.value = String(chosen.outputTokenLimit);
+        }
+        toast(`已填入模型 ${e.target.value}，点击「保存设置」后生效`);
+      },
+    },
+      !hasCurrent && h("option", { value: "", selected: true }, `当前：${current}（不在返回列表中）`),
+      ...list.map((m) => {
+        const limit = m.outputTokenLimit ? ` · 输出上限 ${m.outputTokenLimit.toLocaleString("zh-CN")}` : "";
+        const label = m.displayName && m.displayName !== m.id ? `${m.id} — ${m.displayName}${limit}` : `${m.id}${limit}`;
+        return h("option", { value: m.id, selected: m.id === current }, label);
+      }),
+    );
+
+    const detail = h("div", { class: "help" }, "从下方下拉框选择模型后会自动填入上方输入框，记得点「保存设置」。");
+    pickerSlot.replaceChildren(
+      h("div", { class: "model-picker" },
+        h("div", { class: "model-picker-head" },
+          h("span", null, `✅ 已从 Gemini API 拉取到 ${list.length} 个可用于对话的模型`),
+          h("span", null, "查询于 " + clock(state.modelsFetchedAt)),
+        ),
+        select,
+        detail,
+      ),
+    );
+  }
+
+  const fetchModelsBtn = h("button", {
+    type: "button",
+    onClick: async () => {
+      fetchModelsBtn.disabled = true;
+      fetchModelsBtn.textContent = "拉取中…";
+      try {
+        const data = await api("/models");
+        state.availableModels = data.models ?? [];
+        state.modelsFetchedAt = data.fetchedAt;
+        renderModelPicker();
+        toast(`已拉取 ${state.availableModels.length} 个可用模型`);
+      } catch (err) {
+        toast("拉取模型列表失败：" + err.message, true);
+      } finally {
+        fetchModelsBtn.disabled = false;
+        fetchModelsBtn.textContent = "🔍 拉取可用模型";
+      }
+    },
+  }, "🔍 拉取可用模型");
+  renderModelPicker();
+
+  const form = h("form", {
+    class: "card",
+    onSubmit: async (e) => {
+      e.preventDefault();
+      try {
+        state.settings = await api("/settings", {
+          method: "PUT",
+          body: {
+            model_name: modelInput.value,
+            temperature: Number(tempInput.value),
+            max_output_tokens: Number(tokensInput.value),
+            history_limit: Number(historyInput.value),
+          },
+        });
+        toast("✅ 模型设置已保存（下一条消息即生效）");
+        renderCurrentTab();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    },
+  },
+    h("h2", null, "Gemini 模型与记忆设置"),
+    h("div", { class: "field", style: "margin-bottom:14px" },
+      h("label", null, "模型名 (model_name)"),
+      h("div", { class: "input-row" }, modelInput, fetchModelsBtn),
+      h("div", { class: "help" }, "可直接手动输入模型名，或点击右侧「拉取可用模型」实时查询当前 GEMINI_API_KEY 支持的模型。"),
+      pickerSlot,
+    ),
+    h("div", { class: "form-grid" },
+      h("div", { class: "field" },
+        h("label", null, "随机度 (temperature)"),
+        tempInput,
+        h("div", { class: "help" }, "0 到 2，越高越有个性，默认 0.9。"),
+      ),
+      h("div", { class: "field" },
+        h("label", null, "最大回复长度 (max_output_tokens)"),
+        tokensInput,
+        h("div", { class: "help" }, "1 到 65536，回复被截断时可调大。"),
+      ),
+      h("div", { class: "field" },
+        h("label", null, "记忆条数 (history_limit)"),
+        historyInput,
+        h("div", { class: "help" }, "0 到 200（一问一答算 2 条），0 = 不带记忆。"),
+      ),
+    ),
+    h("div", { class: "actions" },
+      h("button", { type: "submit", class: "primary" }, "保存设置"),
+      h("span", { class: "help" }, "上次更新：" + clock(s.updatedAt)),
+    ),
+  );
+
+  container.replaceChildren(globalBrakeBanner(s), form);
+}
+
+// --- Tab 2: Channels ---
+async function renderChannels(container) {
+  const [s, channels] = await Promise.all([api("/settings"), api("/channels")]);
+  state.settings = s;
+  const globalOn = s ? Boolean(s.ambient_listening_enabled) : true;
+
+  const cards = channels.length
+    ? channels.map((ch) => {
+        const effective = globalOn && ch.configured && ch.ambient_enabled;
+        const badge = !ch.configured
+          ? h("span", { class: "badge warn" }, "未确认个性")
+          : effective
+            ? h("span", { class: "badge good" }, "被动监听中")
+            : h("span", { class: "badge crit" }, globalOn ? "已暂停（仅 @）" : "受全局急刹暂停");
+
+        return h("div", { class: "card" },
+          h("div", { class: "row-head" },
+            h("div", null,
+              h("div", { class: "row-title" }, ch.title, badge),
+              h("div", { class: "mono" }, `${ch.conversationKey}${ch.promptId ? ` · 关联 Prompt #${ch.promptId}` : ""} · 更新于 ${clock(ch.updatedAt)}`),
+            ),
+            h("div", { class: "actions", style: "margin-top:0" },
+              toggleSwitch(Boolean(ch.ambient_enabled), "被动监听", async (next, input) => {
+                input.disabled = true;
+                try {
+                  await api(`/channels/${ch.id}`, { method: "PUT", body: { ambient_enabled: next } });
+                  toast(next ? `已恢复 ${ch.title} 的被动监听` : `⏸️ 已暂停 ${ch.title} 的被动监听（仅主动 @ 触发）`);
+                  renderCurrentTab();
+                } catch (err) {
+                  input.checked = !next;
+                  toast(err.message, true);
+                } finally {
+                  input.disabled = false;
+                }
+              }),
+              h("button", { type: "button", class: "sm", onClick: () => openEditChannel(ch) }, "编辑"),
+              h("button", {
+                type: "button",
+                class: "sm danger",
+                onClick: async () => {
+                  if (!confirm(`确认重置频道 ${ch.conversationKey} 的个性绑定？重置后将恢复为未配置（仅 @ 回复）。`)) return;
+                  try {
+                    await api(`/channels/${ch.id}`, { method: "DELETE" });
+                    toast("已重置该频道个性绑定");
+                    renderCurrentTab();
+                  } catch (err) { toast(err.message, true); }
+                },
+              }, "重置"),
+            ),
+          ),
+          ch.summary && h("pre", { class: "body" }, ch.summary),
+        );
+      })
+    : [h("div", { class: "card empty" }, "目前还没有已配置个性的 Discord 频道。在频道里运行 /personality 设定个性后会出现在这里。")];
+
+  container.replaceChildren(globalBrakeBanner(s), ...cards);
+}
+
+function openEditChannel(ch) {
+  const titleEl = h("input", { type: "text", value: ch.title, required: true });
+  const summaryEl = h("textarea", { style: "min-height:72px", value: ch.summary ?? "" });
+  const promptEl = h("textarea", { value: ch.systemPrompt, required: true });
+  const configuredEl = h("input", { type: "checkbox", checked: ch.configured });
+  const ambientEl = h("input", { type: "checkbox", checked: ch.ambient_enabled });
+
+  openModal(`编辑频道个性：${ch.conversationKey}`, [
+    h("div", { class: "field" }, h("label", null, "个性名称"), titleEl),
+    h("div", { class: "field" }, h("label", null, "摘要"), summaryEl),
+    h("div", { class: "field" }, h("label", null, "系统提示词（若关联了 Prompt，会优先读对应 Prompt 内容）"), promptEl),
+    h("label", { class: "switch" }, configuredEl, h("span", { class: "slider" }), h("span", null, "已确认个性 (configured)")),
+    h("label", { class: "switch" }, ambientEl, h("span", { class: "slider" }), h("span", null, "允许被动监听 (ambient_enabled)")),
+  ], async () => {
+    await api(`/channels/${ch.id}`, {
+      method: "PUT",
+      body: {
+        title: titleEl.value,
+        summary: summaryEl.value,
+        systemPrompt: promptEl.value,
+        configured: configuredEl.checked,
+        ambient_enabled: ambientEl.checked,
+      },
+    });
+    toast("✅ 频道配置已保存");
+    renderCurrentTab();
+  });
+}
+
+// --- Tab 3: Prompts ---
+async function renderPrompts(container) {
+  const prompts = await api("/prompts");
+  const toolbar = h("div", { class: "toolbar" },
+    h("button", { type: "button", class: "primary", onClick: () => openPromptModal(null) }, "+ 新建个性提示词"),
+    h("span", { class: "help" }, "「全局默认」用于 WhatsApp；Discord 频道在 /personality 里挑选的前 3 名按使用次数排序。"),
+  );
+
+  const cards = prompts.length
+    ? prompts.map((p) => h("div", { class: "card" },
+        h("div", { class: "row-head" },
+          h("div", null,
+            h("div", { class: "row-title" },
+              p.title,
+              p.is_active && h("span", { class: "badge good" }, "全局默认（WhatsApp）"),
+              h("span", { class: "badge" }, `ID #${p.id} · 使用 ${p.usage_count} 次`),
+            ),
+          ),
+          h("div", { class: "actions", style: "margin-top:0" },
+            !p.is_active && h("button", {
+              type: "button",
+              class: "sm",
+              onClick: async () => {
+                try {
+                  await api(`/prompts/${p.id}`, { method: "PUT", body: { is_active: true } });
+                  toast(`已将「${p.title}」设为全局默认`);
+                  renderCurrentTab();
+                } catch (err) { toast(err.message, true); }
+              },
+            }, "设为全局默认"),
+            h("button", { type: "button", class: "sm", onClick: () => openPromptModal(p) }, "编辑"),
+            h("button", {
+              type: "button",
+              class: "sm danger",
+              onClick: async () => {
+                if (!confirm(`确定删除个性「${p.title}」吗？`)) return;
+                try {
+                  await api(`/prompts/${p.id}`, { method: "DELETE" });
+                  toast("已删除");
+                  renderCurrentTab();
+                } catch (err) { toast(err.message, true); }
+              },
+            }, "删除"),
+          ),
+        ),
+        h("pre", { class: "body" }, p.content),
+      ))
+    : [h("div", { class: "card empty" }, "暂无提示词。")];
+
+  container.replaceChildren(toolbar, ...cards);
+}
+
+function openPromptModal(existing) {
+  const titleEl = h("input", { type: "text", value: existing?.title ?? "", required: true });
+  const contentEl = h("textarea", { style: "min-height:180px", value: existing?.content ?? "", required: true });
+  const activeEl = h("input", { type: "checkbox", checked: Boolean(existing?.is_active) });
+
+  openModal(existing ? `编辑个性：${existing.title}` : "新建个性提示词", [
+    h("div", { class: "field" }, h("label", null, "个性名称"), titleEl),
+    h("div", { class: "field" }, h("label", null, "系统提示词内容"), contentEl),
+    h("label", { class: "switch" }, activeEl, h("span", { class: "slider" }), h("span", null, "设为全局默认（用于 WhatsApp）")),
+  ], async () => {
+    const body = { title: titleEl.value, content: contentEl.value, is_active: activeEl.checked };
+    if (existing) await api(`/prompts/${existing.id}`, { method: "PUT", body });
+    else await api("/prompts", { method: "POST", body });
+    toast(existing ? "✅ 已保存修改" : "✅ 已创建个性");
+    renderCurrentTab();
+  });
+}
+
+// --- Tab 4: Messages ---
+async function renderMessages(container) {
+  const q = new URLSearchParams({ limit: String(state.msgLimit), offset: String(state.msgOffset) });
+  if (state.msgKey) q.set("conversationKey", state.msgKey);
+  const data = await api("/messages?" + q.toString());
+
+  const select = h("select", {
+    onChange: (e) => { state.msgKey = e.target.value; state.msgOffset = 0; renderCurrentTab(); },
+  },
+    h("option", { value: "", selected: state.msgKey === "" }, `全部会话（共 ${data.conversations.reduce((a, b) => a + b.count, 0)} 条）`),
+    ...data.conversations.map((c) => h("option", { value: c.key, selected: state.msgKey === c.key }, `${c.key}（${c.count} 条）`)),
+  );
+
+  const toolbar = h("div", { class: "toolbar" },
+    select,
+    state.msgKey && h("button", {
+      type: "button",
+      class: "sm danger",
+      onClick: async () => {
+        if (!confirm(`确认清空会话 ${state.msgKey} 的全部历史消息？`)) return;
+        try {
+          const r = await api("/messages?conversationKey=" + encodeURIComponent(state.msgKey), { method: "DELETE" });
+          toast(`已清空 ${r.deleted} 条历史消息`);
+          state.msgOffset = 0;
+          renderCurrentTab();
+        } catch (err) { toast(err.message, true); }
+      },
+    }, "清空此会话历史"),
+  );
+
+  const rows = data.rows.length
+    ? data.rows.map((m) => h("div", { class: "card", style: "padding:12px 14px" },
+        h("div", { class: "row-head" },
+          h("div", { class: "row-title", style: "font-size:13px" },
+            h("span", { class: "badge" + (m.role === "model" ? " good" : "") }, m.role === "model" ? "🤖 机器人" : "👤 用户"),
+            h("span", { class: "mono" }, m.conversationKey),
+            h("span", { class: "help", style: "margin:0" }, clock(m.createdAt)),
+          ),
+          h("button", {
+            type: "button",
+            class: "sm danger",
+            onClick: async () => {
+              try {
+                await api(`/messages/${m.id}`, { method: "DELETE" });
+                toast("已删除消息");
+                renderCurrentTab();
+              } catch (err) { toast(err.message, true); }
+            },
+          }, "删除"),
+        ),
+        h("pre", { class: "body" }, m.text),
+      ))
+    : [h("div", { class: "card empty" }, "暂无对话历史。")];
+
+  const hasPrev = state.msgOffset > 0;
+  const hasNext = state.msgOffset + data.rows.length < data.total;
+  const pager = data.total > 0 && h("div", { class: "pager" },
+    h("span", null, `第 ${state.msgOffset + 1} - ${state.msgOffset + data.rows.length} 条，共 ${data.total} 条`),
+    h("div", { class: "actions", style: "margin:0" },
+      h("button", { type: "button", class: "sm", disabled: !hasPrev, onClick: () => { state.msgOffset = Math.max(0, state.msgOffset - state.msgLimit); renderCurrentTab(); } }, "上一页"),
+      h("button", { type: "button", class: "sm", disabled: !hasNext, onClick: () => { state.msgOffset += state.msgLimit; renderCurrentTab(); } }, "下一页"),
+    ),
+  );
+
+  container.replaceChildren(toolbar, ...rows, pager);
+}
+
+// --- Tab 5: Reminders ---
+async function renderReminders(container) {
+  const rows = await api("/reminders");
+  if (!rows.length) {
+    container.replaceChildren(h("div", { class: "card empty" }, "暂无待发送的提醒。"));
+    return;
+  }
+  container.replaceChildren(...rows.map((r) => h("div", { class: "card" },
+    h("div", { class: "row-head" },
+      h("div", null,
+        h("div", { class: "row-title" },
+          h("span", { class: "badge" }, r.platform),
+          clock(r.dueAt),
+        ),
+        h("div", { class: "mono" }, `频道 ${r.conversationId} · 用户 ${r.userId}`),
+      ),
+      h("button", {
+        type: "button",
+        class: "sm danger",
+        onClick: async () => {
+          if (!confirm("确认删除这条提醒？")) return;
+          try {
+            await api(`/reminders/${r.id}`, { method: "DELETE" });
+            toast("已删除提醒");
+            renderCurrentTab();
+          } catch (err) { toast(err.message, true); }
+        },
+      }, "删除"),
+    ),
+    h("pre", { class: "body" }, r.text),
+  )));
+}
+
+// --- Tab 6: Bills ---
+async function renderBills(container) {
+  const rows = await api("/bills");
+  if (!rows.length) {
+    container.replaceChildren(h("div", { class: "card empty" }, "暂无已确认保存的水电费账单。"));
+    return;
+  }
+  container.replaceChildren(...rows.map((b) => h("div", { class: "card" },
+    h("div", { class: "row-head" },
+      h("div", null,
+        h("div", { class: "row-title" },
+          `${b.year} 年 ${b.month} 月 · 人均 ${rm(b.totalCents)}`,
+          h("span", { class: "badge" }, b.platform),
+          h("span", { class: "badge" }, `${b.people} 人平摊`),
+        ),
+        h("div", { class: "mono" }, `发往 ${b.recipient} · 保存于 ${clock(b.createdAt)}`),
+      ),
+      h("button", {
+        type: "button",
+        class: "sm danger",
+        onClick: async () => {
+          if (!confirm("确认删除这条账单记录？")) return;
+          try {
+            await api(`/bills/${b.id}`, { method: "DELETE" });
+            toast("已删除账单记录");
+            renderCurrentTab();
+          } catch (err) { toast(err.message, true); }
+        },
+      }, "删除"),
+    ),
+    h("pre", { class: "body" }, b.text),
+  )));
+}
+
+function renderTabs() {
+  document.getElementById("tabs").replaceChildren(...TABS.map((t) =>
+    h("button", {
+      type: "button",
+      class: "tab" + (state.tab === t.id ? " active" : ""),
+      onClick: () => { state.tab = t.id; renderTabs(); renderCurrentTab(); },
+    }, t.label),
+  ));
+}
+
+async function renderCurrentTab() {
+  const view = document.getElementById("view");
+  view.replaceChildren(h("div", { class: "card empty" }, "加载中…"));
+  try {
+    if (state.tab === "settings") await renderSettings(view);
+    else if (state.tab === "channels") await renderChannels(view);
+    else if (state.tab === "prompts") await renderPrompts(view);
+    else if (state.tab === "messages") await renderMessages(view);
+    else if (state.tab === "reminders") await renderReminders(view);
+    else if (state.tab === "bills") await renderBills(view);
+  } catch (err) {
+    view.replaceChildren(h("div", { class: "card empty" }, "❌ 加载失败：" + err.message));
+  }
+}
+
+document.getElementById("refreshBtn").addEventListener("click", renderCurrentTab);
+renderTabs();
+renderCurrentTab();
+</script>
+</body>
+</html>

@@ -32,6 +32,11 @@ export default (sequelize) => {
             allowNull: false,
             validate: { min: 0, max: 200 },
         },
+        ambient_listening_enabled: {
+            type: DataTypes.BOOLEAN,
+            allowNull: false,
+            defaultValue: true,
+        },
     }, {
         tableName: "settings",
         timestamps: true,
@@ -64,6 +69,12 @@ export default (sequelize) => {
             maxOutputTokens: row.max_output_tokens,
             historyLimit: row.history_limit,
         };
+    };
+
+    /** Global master switch for passive group listening, editable live in /admin. */
+    Setting.isAmbientListeningEnabled = async function () {
+        const row = await this.findByPk(1, { attributes: ["ambient_listening_enabled"] });
+        return row ? Boolean(row.ambient_listening_enabled) : true;
     };
 
     return Setting;

@@ -15,14 +15,20 @@ export function setupCronJobs({ reminderService, conversationStore }, { historyR
     const logFailure = (job) => (error) => console.error(`❌ ${job} failed:`, error);
 
     // Deliver due reminders (every minute)
-    cron.schedule("* * * * *", () => {
+    const reminderJob = cron.schedule("* * * * *", () => {
         reminderService.checkDue().catch(logFailure("Reminder check"));
     });
 
     // Clean up old chat history (once at startup, then daily at 03:00)
     const prune = () => pruneHistory(conversationStore, historyRetentionDays).catch(logFailure("History cleanup"));
     prune();
-    cron.schedule("0 3 * * *", prune);
+    const pruneJob = cron.schedule("0 3 * * *", prune);
 
     console.log("✅ Cron jobs scheduled");
+    return {
+        stop() {
+            reminderJob.stop();
+            pruneJob.stop();
+        },
+    };
 }
