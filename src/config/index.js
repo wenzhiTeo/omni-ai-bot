@@ -26,9 +26,7 @@ const config = {
     BLACKLISTED_CHANNEL_IDS: list(process.env.BLACKLISTED_CHANNEL_IDS),
     IS_MENTION_ONLY: process.env.IS_MENTION_ONLY !== "false",
     MAX_MESSAGE_LENGTH: int(process.env.MAX_MESSAGE_LENGTH, 2000),
-    // Human-like group participation without @mention (optional; does not affect WhatsApp)
-    DISCORD_AMBIENT_MODE: process.env.DISCORD_AMBIENT_MODE === "true",
-    DISCORD_AMBIENT_CHANNEL_IDS: list(process.env.DISCORD_AMBIENT_CHANNEL_IDS),
+    // Passive group listening timing knobs (channel whitelist & global switch live in SQLite /admin)
     DISCORD_DEBOUNCE_MS: nonNegInt(process.env.DISCORD_DEBOUNCE_MS, 4000),
     DISCORD_ACTIVE_WINDOW_MS: nonNegInt(process.env.DISCORD_ACTIVE_WINDOW_MS, 120_000),
     DISCORD_AMBIENT_COOLDOWN_MS: nonNegInt(process.env.DISCORD_AMBIENT_COOLDOWN_MS, 90_000),
@@ -55,6 +53,8 @@ const config = {
     // When it is not set, /admin only answers requests from this machine.
     ADMIN_USER: process.env.ADMIN_USER || "admin",
     ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+    // Set true to protect / and /status with the same guard as /admin (default: public read-only)
+    STATUS_REQUIRE_AUTH: process.env.STATUS_REQUIRE_AUTH === "true",
 
     // Storage
     DATABASE_PATH: process.env.DATABASE_PATH || "database.sqlite",

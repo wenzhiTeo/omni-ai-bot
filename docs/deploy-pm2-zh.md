@@ -118,8 +118,8 @@ nano .env
 | `WHATSAPP_PHONE` | 要用 WhatsApp 才填：你自己的号码，含国家码，只写数字，例如 `60123456789` |
 | `BILL_RECIPIENT` | WhatsApp 水电费发给谁，格式同上 |
 | `BILL_SPLIT` | 分摊人数，默认 `2` |
-| `DISCORD_AMBIENT_MODE` | 可选，设为 `true` 开启 Discord 群聊免 `@` 自然旁听（需频道先通过 `/personality` 确认个性） |
-| `DISCORD_AMBIENT_CHANNEL_IDS` | 可选，限制开启旁听模式的 Discord 频道 ID（逗号分隔；留空对所有非黑名单频道生效） |
+
+> **如何添加新的 Discord 频道并开启被动监听**：无需修改 `.env` 或重启服务。频道默认禁止被动监听（仅 `@机器人` 可回复）；先在频道里用 `/personality` 设定个性，再由服务器管理员发送 `/listen on`（或直接打开 `/admin` →「📢 频道与监听」点击「+ 添加频道白名单」/打开开关）即可实时生效。
 
 `.env.example` 里其他带示例值的行（比如 `BLACKLISTED_CHANNEL_IDS=channel_id_1,channel_id_2`）不用的话要删掉或清空。
 
@@ -267,7 +267,29 @@ pm2 set pm2-logrotate:retain 7
 
 ## 日常操作
 
-### 更新代码
+### 自动部署（推荐：`git push origin main` 自动上线）
+
+仓库已配置 GitHub Actions（`.github/workflows/deploy.yml`）。在 GitHub 仓库 → **Settings → Secrets and variables → Actions** 中一次性添加以下 3 个 Repository Secrets：
+
+| Secret 名称 | 填入内容 |
+| --- | --- |
+| `SERVER_HOST` | 服务器公网 IP（如 `140.245.117.216`） |
+| `SERVER_USER` | 登录用户名（如 `ubuntu`） |
+| `SERVER_SSH_KEY` | SSH 私钥完整内容（`-----BEGIN ...-----` 到 `-----END ...-----`） |
+
+配置完成后，以后每次 `git push origin main` 会自动在 GitHub 跑完 `npm test`，通过后 SSH 到服务器拉取代码、仅在 `package-lock.json` 变化时运行 `npm ci --omit=dev`、重启 `pm2` 并校验 `/health`。
+
+### 本地一键部署（备用）
+
+本机 `~/.ssh/config` 配好 `Host oracle` 后，可以直接运行：
+
+```bash
+npm run deploy
+```
+
+（本地跑 `npm test` → 推送 `main` → SSH 执行与 Actions 相同的远端更新脚本 `scripts/remote-deploy.sh`；只重新部署远端不推送可运行 `npm run deploy -- --skip-push`。）
+
+### 手动更新代码
 
 本机改完代码并 `git push` 之后：
 

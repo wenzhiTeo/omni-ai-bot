@@ -112,8 +112,11 @@ async function serve(guard) {
     return { base, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
-test("/status and /status.json are served behind the guard", async () => {
-    const open = await serve((req, res, next) => next());
+test("/, /status and /status.json work publicly without a guard, and respect an optional guard", async () => {
+    const open = await serve(undefined);
+    const home = await fetch(`${open.base}/`);
+    assert.equal(home.status, 200);
+    assert.match(await home.text(), /AI Bot 状态/);
     const page = await fetch(`${open.base}/status`);
     assert.equal(page.status, 200);
     assert.match(await page.text(), /AI Bot 状态/);
@@ -123,6 +126,7 @@ test("/status and /status.json are served behind the guard", async () => {
     await open.close();
 
     const closed = await serve((req, res) => res.status(403).send("no"));
+    assert.equal((await fetch(`${closed.base}/`)).status, 403);
     assert.equal((await fetch(`${closed.base}/status`)).status, 403);
     assert.equal((await fetch(`${closed.base}/status.json`)).status, 403);
     await closed.close();

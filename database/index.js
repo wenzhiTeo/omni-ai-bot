@@ -36,7 +36,7 @@ async function initializeDatabase() {
     await sequelize.sync();
     // Safe additive migrations for existing database.sqlite files
     await ensureColumn("settings", "ambient_listening_enabled", "TINYINT(1) NOT NULL DEFAULT 1");
-    await ensureColumn("channel_personalities", "ambient_enabled", "TINYINT(1) NOT NULL DEFAULT 1");
+    await ensureColumn("channel_personalities", "ambient_enabled", "TINYINT(1) NOT NULL DEFAULT 0");
     await Prompt.seedDefaults();
     // First start only: copy the .env model settings into the database, editable in /admin from then on
     await Setting.seedDefaults({

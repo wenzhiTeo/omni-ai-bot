@@ -1,11 +1,10 @@
 /**
  * Per-channel personality management and AI-assisted "soul exploration".
  *
- * Discord group channels start unconfigured (ambient listening off, only replying
- * when explicitly @mentioned with a neutral default assistant). Once a user picks
- * a preset or confirms a custom AI-explored soul, the prompt is bound to that
- * channel and ambient group listening turns on. WhatsApp is unaffected and keeps
- * using the global active Prompt.
+ * Passive group listening on Discord is default-deny: every channel starts @mention-only.
+ * Setting a channel personality via /personality binds the persona while keeping passive
+ * listening off until an admin explicitly whitelists the channel (/listen on or /admin).
+ * WhatsApp is unaffected and keeps using the global active Prompt.
  */
 
 const DRAFT_TTL_MS = 60 * 60 * 1000;
@@ -49,18 +48,23 @@ export function createPersonalityService({
     const configuredKeys = new Set();
     const ambientEnabledKeys = new Set();
     const drafts = new Map();
+    let globalAmbientEnabled = true;
 
-    /** Load all already-confirmed channels into the fast sync cache on startup. */
+    /** Load all already-confirmed channels and global switch into the fast sync cache on startup. */
     async function hydrate() {
         configuredKeys.clear();
         ambientEnabledKeys.clear();
-        const rows = await ChannelPersonality.findAll({
-            where: { configured: true },
-            attributes: ["conversationKey", "ambient_enabled"],
-        });
+        const [globalOn, rows] = await Promise.all([
+            Setting?.isAmbientListeningEnabled ? Setting.isAmbientListeningEnabled() : true,
+            ChannelPersonality.findAll({
+                where: { configured: true },
+                attributes: ["conversationKey", "ambient_enabled"],
+            }),
+        ]);
+        globalAmbientEnabled = Boolean(globalOn);
         for (const row of rows) {
             configuredKeys.add(row.conversationKey);
-            if (row.ambient_enabled !== false) ambientEnabledKeys.add(row.conversationKey);
+            if (row.ambient_enabled) ambientEnabledKeys.add(row.conversationKey);
         }
     }
 
@@ -69,14 +73,14 @@ export function createPersonalityService({
         return configuredKeys.has(conversationKey);
     }
 
-    /** Fast O(1) check for per-channel ambient state (live DB check runs in canListenAmbient). */
+    /** Fast O(1) check for effective passive listening (live DB check runs in getListeningState/canListenAmbient). */
     function isAmbientEnabledSync(conversationKey) {
-        return configuredKeys.has(conversationKey) && ambientEnabledKeys.has(conversationKey);
+        return globalAmbientEnabled && configuredKeys.has(conversationKey) && ambientEnabledKeys.has(conversationKey);
     }
 
     /**
      * Live DB check combining global /admin switch (settings.ambient_listening_enabled)
-     * and per-channel switch (channel_personalities.configured & ambient_enabled).
+     * and per-channel whitelist (channel_personalities.configured & ambient_enabled).
      * Edits made in /admin or via Discord /listen take effect immediately on the next message.
      */
     async function getListeningState(conversationKey) {
@@ -85,8 +89,9 @@ export function createPersonalityService({
             ChannelPersonality.findOne({ where: { conversationKey } }),
         ]);
 
+        globalAmbientEnabled = Boolean(globalEnabled);
         const configured = Boolean(row?.configured);
-        const channelAmbientEnabled = configured && row.ambient_enabled !== false;
+        const channelAmbientEnabled = configured && Boolean(row.ambient_enabled);
 
         if (configured) configuredKeys.add(conversationKey);
         else configuredKeys.delete(conversationKey);
@@ -94,10 +99,10 @@ export function createPersonalityService({
         else ambientEnabledKeys.delete(conversationKey);
 
         return {
-            globalEnabled: Boolean(globalEnabled),
+            globalEnabled: globalAmbientEnabled,
             configured,
             channelAmbientEnabled,
-            effectiveAmbientEnabled: Boolean(globalEnabled && channelAmbientEnabled),
+            effectiveAmbientEnabled: Boolean(globalAmbientEnabled && channelAmbientEnabled),
             title: configured ? row.title : null,
         };
     }
@@ -106,7 +111,7 @@ export function createPersonalityService({
         return (await getListeningState(conversationKey)).effectiveAmbientEnabled;
     }
 
-    /** Pause or resume passive listening for a single channel while preserving its personality. */
+    /** Whitelist (enable) or pause passive listening for a single channel while preserving its personality. */
     async function setAmbientEnabled(conversationKey, enabled) {
         const row = await ChannelPersonality.findOne({ where: { conversationKey, configured: true } });
         if (!row) return { ok: false, reason: "unconfigured" };
@@ -118,7 +123,8 @@ export function createPersonalityService({
         else ambientEnabledKeys.delete(conversationKey);
 
         const globalEnabled = Setting?.isAmbientListeningEnabled ? await Setting.isAmbientListeningEnabled() : true;
-        return { ok: true, title: row.title, channelAmbientEnabled: value, globalEnabled: Boolean(globalEnabled) };
+        globalAmbientEnabled = Boolean(globalEnabled);
+        return { ok: true, title: row.title, channelAmbientEnabled: value, globalEnabled: globalAmbientEnabled };
     }
 
     async function getTopPresets(limit = 3) {
@@ -132,8 +138,9 @@ export function createPersonalityService({
             ambientEnabledKeys.delete(conversationKey);
             return null;
         }
+        const ambientEnabled = Boolean(row.ambient_enabled);
         configuredKeys.add(conversationKey);
-        if (row.ambient_enabled !== false) ambientEnabledKeys.add(conversationKey);
+        if (ambientEnabled) ambientEnabledKeys.add(conversationKey);
         else ambientEnabledKeys.delete(conversationKey);
 
         const linked = row.promptId ? await Prompt.findByPk(row.promptId) : null;
@@ -144,7 +151,7 @@ export function createPersonalityService({
             summary: row.summary,
             systemPrompt: linked ? linked.content : row.systemPrompt,
             configured: true,
-            ambientEnabled: row.ambient_enabled !== false,
+            ambientEnabled,
         };
     }
 
@@ -224,8 +231,11 @@ export function createPersonalityService({
 
     async function upsertBinding(conversationKey, { promptId, title, summary, systemPrompt }) {
         const existing = await ChannelPersonality.findOne({ where: { conversationKey } });
+        // Default-deny: new channels stay off passive listening until explicitly whitelisted.
+        // Changing persona on an already-whitelisted channel keeps its whitelist status intact.
+        const ambientEnabled = Boolean(existing?.ambient_enabled);
         if (existing) {
-            await existing.update({ promptId, title, summary, systemPrompt, configured: true, ambient_enabled: true });
+            await existing.update({ promptId, title, summary, systemPrompt, configured: true, ambient_enabled: ambientEnabled });
         } else {
             await ChannelPersonality.create({
                 conversationKey,
@@ -234,28 +244,30 @@ export function createPersonalityService({
                 summary,
                 systemPrompt,
                 configured: true,
-                ambient_enabled: true,
+                ambient_enabled: false,
             });
         }
         configuredKeys.add(conversationKey);
-        ambientEnabledKeys.add(conversationKey);
+        if (ambientEnabled) ambientEnabledKeys.add(conversationKey);
+        else ambientEnabledKeys.delete(conversationKey);
         drafts.delete(conversationKey);
+        return ambientEnabled;
     }
 
-    /** Bind one of the existing Prompt presets to a channel and turn on listening. */
+    /** Bind one of the existing Prompt presets to a channel (preserves whitelist state; new channels stay off). */
     async function activatePreset(conversationKey, promptId) {
         const prompt = await Prompt.findByPk(promptId);
         if (!prompt) throw new Error(`Preset prompt #${promptId} not found`);
 
         await prompt.incrementUsage();
         const summary = summarizePromptContent(prompt.content);
-        await upsertBinding(conversationKey, {
+        const ambientEnabled = await upsertBinding(conversationKey, {
             promptId: prompt.id,
             title: prompt.title,
             summary,
             systemPrompt: prompt.content,
         });
-        return { prompt, title: prompt.title, summary, systemPrompt: prompt.content };
+        return { prompt, title: prompt.title, summary, systemPrompt: prompt.content, ambientEnabled };
     }
 
     /** Persist the pending custom draft into `prompts` (for /admin) and bind it to the channel. */
@@ -271,13 +283,13 @@ export function createPersonalityService({
             usage_count: 1,
         });
 
-        await upsertBinding(conversationKey, {
+        const ambientEnabled = await upsertBinding(conversationKey, {
             promptId: prompt.id,
             title: draft.title,
             summary: draft.summary,
             systemPrompt: draft.systemPrompt,
         });
-        return { prompt, draft };
+        return { prompt, draft, ambientEnabled };
     }
 
     /** Clear a channel's personality binding, returning it to @mention-only mode. */

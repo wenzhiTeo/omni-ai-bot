@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import express from "express";
+import { summarizePromptContent } from "./services/personality.js";
 
 const ADMIN_PAGE = fileURLToPath(new URL("./web/admin.html", import.meta.url));
 
@@ -11,6 +12,12 @@ const parseId = (raw) => {
 };
 
 const channelIdFromKey = (key) => (key?.startsWith("discord:") ? key.slice("discord:".length) : null);
+
+const normalizeDiscordChannelKey = (raw) => {
+    const cleaned = String(raw ?? "").trim().replace(/^discord:/i, "").replace(/^#/, "").trim();
+    if (!/^\d{5,32}$/.test(cleaned)) return null;
+    return `discord:${cleaned}`;
+};
 
 /**
  * Lightweight zero-dependency replacement for AdminJS.
@@ -68,10 +75,58 @@ export function adminRoutes({ models, listModels, onPauseAmbient, onPauseAllAmbi
         res.json(row);
     }));
 
-    // --- ChannelPersonalities (per-channel Discord bindings & ambient brake) ---
+    // --- ChannelPersonalities (per-channel Discord bindings & passive listening whitelist) ---
     api.get("/channels", asyncRoute(async (req, res) => {
         const rows = await ChannelPersonality.findAll({ order: [["updatedAt", "DESC"], ["id", "DESC"]] });
         res.json(rows);
+    }));
+
+    api.post("/channels", asyncRoute(async (req, res) => {
+        const conversationKey = normalizeDiscordChannelKey(req.body.channelId ?? req.body.conversationKey);
+        if (!conversationKey) {
+            return res.status(400).json({ error: "请输入有效的 Discord 频道 ID（纯数字，例如 1420345550582317088）" });
+        }
+
+        const existing = await ChannelPersonality.findOne({ where: { conversationKey } });
+        if (existing) {
+            return res.status(409).json({ error: `频道 ${conversationKey} 已存在，请在列表中直接编辑或切换开关` });
+        }
+
+        const rawPromptId = req.body.promptId;
+        const hasPromptId = rawPromptId !== undefined && rawPromptId !== null && rawPromptId !== "";
+        const promptId = hasPromptId ? parseId(rawPromptId) : null;
+        if (hasPromptId && !promptId) {
+            return res.status(400).json({ error: "无效的个性预设 ID" });
+        }
+
+        let linked = null;
+        if (promptId !== null) {
+            linked = await Prompt.findByPk(promptId);
+            if (!linked) return res.status(400).json({ error: `个性预设 #${promptId} 不存在` });
+        }
+
+        const title = String(req.body.title ?? linked?.title ?? "").trim();
+        const systemPrompt = String(req.body.systemPrompt ?? linked?.content ?? "").trim();
+        if (!title || !systemPrompt) {
+            return res.status(400).json({ error: "请选择个性预设，或填写个性名称与系统提示词" });
+        }
+
+        const summary = req.body.summary !== undefined && String(req.body.summary).trim()
+            ? String(req.body.summary).trim()
+            : summarizePromptContent(systemPrompt);
+        const ambientEnabled = req.body.ambient_enabled !== undefined ? Boolean(req.body.ambient_enabled) : true;
+
+        if (linked?.incrementUsage) await linked.incrementUsage();
+        const created = await ChannelPersonality.create({
+            conversationKey,
+            promptId: linked ? linked.id : null,
+            title,
+            summary,
+            systemPrompt,
+            configured: true,
+            ambient_enabled: ambientEnabled,
+        });
+        res.status(201).json(created);
     }));
 
     api.put("/channels/:id", asyncRoute(async (req, res) => {

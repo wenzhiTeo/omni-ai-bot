@@ -3,6 +3,7 @@ import {
     ButtonBuilder,
     ButtonStyle,
     EmbedBuilder,
+    MessageFlags,
     ModalBuilder,
     PermissionsBitField,
     TextInputBuilder,
@@ -16,17 +17,32 @@ const MODAL_TWEAK_ID = "persona:modal:tweak";
 
 const truncate = (text, max) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
+/** Only guild managers (ManageGuild) can whitelist a channel for passive listening from Discord. */
+export function canManageChannelListening(interaction) {
+    return Boolean(interaction.memberPermissions?.has?.(PermissionsBitField.Flags.ManageGuild));
+}
+
+function buildWhitelistButtonRow() {
+    return new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId("persona:ambient:on")
+            .setLabel("🔓 开启被动监听（管理员开白）")
+            .setStyle(ButtonStyle.Primary),
+    );
+}
+
 /**
  * Builds the onboarding / personality picker embed + buttons (Top 3 presets + Custom).
  */
 export function buildOnboardingPayload({ presets = [], current = null } = {}) {
     const top = presets.slice(0, 3);
+    const isAmbientOn = Boolean(current?.ambientEnabled);
     const ambientStatus = current
-        ? (current.ambientEnabled !== false ? "被动监听：✅ 开启" : "被动监听：⏸️ 已暂停（仅主动 @ 触发）")
+        ? (isAmbientOn ? "被动监听：✅ 已开白" : "被动监听：🔒 未开白（仅主动 @ 触发）")
         : "";
     const intro = current
-        ? `当前本频道个性：**${current.title}**（${ambientStatus}）。\n你可以随时切换预设、重新定制灵魂、暂停/恢复被动监听，或重置个性：`
-        : "嗨！初次来到这个频道，请先帮我设定一下个性吧 👇\n在确认个性之前，**我不会自动旁听群聊**（仅在明确 `@我` 时用默认助手回复）；确认后即可自然参与聊天！";
+        ? `当前本频道个性：**${current.title}**（${ambientStatus}）。\n你可以随时切换预设、重新定制灵魂、暂停/开白被动监听，或重置个性：`
+        : "嗨！初次来到这个频道，请先帮我设定一下个性吧 👇\n所有频道默认**不开启被动监听**（仅在明确 `@我` 时回复）；设定个性后，需由管理员用 `/listen on` 或在 `/admin` 开白才会开启群聊自动旁听。";
 
     const embed = new EmbedBuilder()
         .setColor(0x5865f2)
@@ -42,7 +58,7 @@ export function buildOnboardingPayload({ presets = [], current = null } = {}) {
         );
     }
 
-    embed.setFooter({ text: "随时可用 /personality 改个性、/listen off 急刹暂停被动监听（也可在 /admin 控制）" });
+    embed.setFooter({ text: "随时可用 /personality 改个性；管理员可用 /listen on 开白（或 /admin 管理），/listen off 可急刹" });
 
     const components = [];
     if (top.length > 0) {
@@ -64,11 +80,10 @@ export function buildOnboardingPayload({ presets = [], current = null } = {}) {
             .setStyle(ButtonStyle.Success),
     );
     if (current) {
-        const isAmbientOn = current.ambientEnabled !== false;
         actionRow.addComponents(
             new ButtonBuilder()
                 .setCustomId(isAmbientOn ? "persona:ambient:off" : "persona:ambient:on")
-                .setLabel(isAmbientOn ? "⏸️ 暂停被动监听" : "▶️ 恢复被动监听")
+                .setLabel(isAmbientOn ? "⏸️ 暂停被动监听" : "🔓 开启被动监听（管理员）")
                 .setStyle(isAmbientOn ? ButtonStyle.Secondary : ButtonStyle.Primary),
             new ButtonBuilder()
                 .setCustomId("persona:reset")
@@ -93,7 +108,7 @@ export function buildDraftPayload(draft) {
             name: "💬 上线打招呼示例",
             value: truncate(draft.greeting || "—", 1000),
         })
-        .setFooter({ text: "确认启用后才会开启本频道群聊旁听，并自动保存到管理后台 Prompts" });
+        .setFooter({ text: "确认后将保存本频道个性并同步到 /admin（默认仍不开被动监听，需管理员开白）" });
 
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId("persona:confirm").setLabel("✅ 确认启用").setStyle(ButtonStyle.Success),
@@ -177,11 +192,17 @@ export async function handlePersonalityInteraction(interaction, services) {
         await interaction.deferUpdate();
         try {
             const activated = await personalityService.activatePreset(key, promptId);
+            const listenNote = activated.ambientEnabled
+                ? "本频道被动监听保持开启状态（随时可用 `/listen off` 暂停或 `/personality` 更换）。"
+                : "本频道目前默认**未开启被动监听**（仅 `@我` 时按此个性回复）。如需开启免 `@` 群聊旁听，请由管理员点击下方按钮开白、发送 `/listen on`，或在 `/admin` 后台开启。";
             const doneEmbed = new EmbedBuilder()
                 .setColor(0x0ca30c)
-                .setTitle(`✅ 已启用个性：${truncate(activated.title, 80)}`)
-                .setDescription(`${activated.summary}\n\n群聊自动旁听已开启（随时可用 \`/personality\` 更换）。`);
-            await interaction.editReply({ embeds: [doneEmbed], components: [] });
+                .setTitle(`✅ 已设定个性：${truncate(activated.title, 80)}`)
+                .setDescription(`${activated.summary}\n\n${listenNote}`);
+            await interaction.editReply({
+                embeds: [doneEmbed],
+                components: activated.ambientEnabled ? [] : [buildWhitelistButtonRow()],
+            });
 
             let greeting = `嗨！我现在切换成「${activated.title}」啦，可以开始聊天了～`;
             if (ai?.generate) {
@@ -231,12 +252,18 @@ export async function handlePersonalityInteraction(interaction, services) {
             });
             return true;
         }
-        const { draft } = confirmed;
+        const { draft, ambientEnabled } = confirmed;
+        const listenNote = ambientEnabled
+            ? "已同步保存到管理后台 Prompts，本频道被动监听保持开启状态！"
+            : "已同步保存到管理后台 Prompts。本频道目前默认**未开启被动监听**（仅 `@我` 时按此个性回复）；如需开启免 `@` 群聊旁听，请由管理员点击下方按钮开白、发送 `/listen on`，或在 `/admin` 后台开启。";
         const doneEmbed = new EmbedBuilder()
             .setColor(0x0ca30c)
-            .setTitle(`✅ 已确认并启用：${truncate(draft.title, 80)}`)
-            .setDescription(`${truncate(draft.summary, 3500)}\n\n已同步保存到管理后台 Prompts，群聊自动旁听已开启！`);
-        await interaction.editReply({ embeds: [doneEmbed], components: [] });
+            .setTitle(`✅ 已确认并设定个性：${truncate(draft.title, 80)}`)
+            .setDescription(`${truncate(draft.summary, 3500)}\n\n${listenNote}`);
+        await interaction.editReply({
+            embeds: [doneEmbed],
+            components: ambientEnabled ? [] : [buildWhitelistButtonRow()],
+        });
         await interaction.followUp({ content: draft.greeting });
         return true;
     }
@@ -261,16 +288,23 @@ export async function handlePersonalityInteraction(interaction, services) {
         await interaction.editReply({
             content: configured
                 ? "已取消本次修改，继续保持当前个性。随时可用 `/personality` 重新设置。"
-                : "已取消个性设定（本频道目前仍保持仅 `@我` 时回复，随时可用 `/personality` 重新开启）。",
+                : "已取消个性设定（本频道目前仍保持仅 `@我` 时回复，随时可用 `/personality` 重新设置）。",
             embeds: [],
             components: [],
         });
         return true;
     }
 
-    // 7. Pause / resume passive listening without wiping the channel personality
+    // 7. Pause (anyone) / whitelist (admin only) passive listening without wiping the channel personality
     if (interaction.isButton?.() && (customId === "persona:ambient:off" || customId === "persona:ambient:on")) {
         const enable = customId === "persona:ambient:on";
+        if (enable && !canManageChannelListening(interaction)) {
+            await interaction.reply({
+                content: "❌ 只有拥有「管理服务器」权限的管理员才能开启频道被动监听（开白），也可由管理员在 `/admin` 后台开启。",
+                flags: MessageFlags.Ephemeral,
+            });
+            return true;
+        }
         await interaction.deferUpdate();
         if (!enable) services.onPauseAmbient?.(interaction.channelId);
         const result = await personalityService.setAmbientEnabled(key, enable);
@@ -283,19 +317,19 @@ export async function handlePersonalityInteraction(interaction, services) {
             return true;
         }
         const message = enable
-            ? `▶️ 已恢复本频道的被动监听（个性：**${result.title}**）。${result.globalEnabled ? "" : "\n⚠️ 管理后台总开关目前关闭，需在 `/admin` → Settings 打开后生效。"}`
-            : `⏸️ 已暂停本频道的被动监听（个性 **${result.title}** 已保留，现在仅主动 \`@我\` 时回复）。随时可用 \`/listen on\` 或在管理后台恢复。`;
+            ? `✅ 已将本频道加入被动监听白名单（个性：**${result.title}**）。${result.globalEnabled ? "" : "\n⚠️ 管理后台总开关目前关闭，需在 `/admin` → Settings 打开后生效。"}`
+            : `⏸️ 已暂停本频道的被动监听（个性 **${result.title}** 已保留，现在仅主动 \`@我\` 时回复）。随时可由管理员用 \`/listen on\` 或在管理后台重新开白。`;
         await interaction.editReply({ content: message, embeds: [], components: [] });
         return true;
     }
 
-    // 8. Reset channel back to unconfigured (@mention-only)
+    // 8. Reset channel back to unconfigured (default-deny, @mention-only)
     if (interaction.isButton?.() && customId === "persona:reset") {
         await interaction.deferUpdate();
         services.onPauseAmbient?.(interaction.channelId);
         await personalityService.clearChannel(key);
         await interaction.editReply({
-            content: "🗑️ 已重置本频道个性并关闭被动监听，恢复为仅 `@我` 时回复。随时可用 `/personality` 重新设定。",
+            content: "🗑️ 已重置本频道个性并移出被动监听白名单，恢复为仅 `@我` 时回复。随时可用 `/personality` 重新设定。",
             embeds: [],
             components: [],
         });

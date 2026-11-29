@@ -268,8 +268,8 @@ function globalBrakeBanner(settings) {
         enabled ? "✅ 群聊被动监听总开关：开启" : "🛑 群聊被动监听总开关：已全局急刹"),
       h("div", { class: "help" },
         enabled
-          ? "已设定个性的 Discord 频道可按单频道开关进行被动旁听；关闭此处可一键全局暂停（立即生效，无需重启）。"
-          : "所有 Discord 频道目前均已暂停被动监听，只能通过主动 @机器人 触发（保留各频道已设定的个性）。"),
+          ? "已开白的 Discord 频道可按单频道开关进行被动旁听（未开白频道默认仅 @ 触发）；关闭此处可一键全局暂停（立即生效，无需重启）。"
+          : "所有 Discord 频道目前均已暂停被动监听，只能通过主动 @机器人 触发（保留各频道已设定的个性与白名单）。"),
     ),
     toggleSwitch(enabled, enabled ? "开启中" : "已急刹", async (next, input) => {
       input.disabled = true;
@@ -444,9 +444,14 @@ async function renderSettings(container) {
 
 // --- Tab 2: Channels ---
 async function renderChannels(container) {
-  const [s, channels] = await Promise.all([api("/settings"), api("/channels")]);
+  const [s, channels, prompts] = await Promise.all([api("/settings"), api("/channels"), api("/prompts")]);
   state.settings = s;
   const globalOn = s ? Boolean(s.ambient_listening_enabled) : true;
+
+  const toolbar = h("div", { class: "toolbar" },
+    h("button", { type: "button", class: "primary", onClick: () => openAddChannel(prompts) }, "+ 添加频道白名单"),
+    h("span", { class: "help" }, "所有频道默认禁止被动监听（仅 @ 触发）；在此开白或由管理员在频道发 /listen on 后立刻生效，无需改 .env。"),
+  );
 
   const cards = channels.length
     ? channels.map((ch) => {
@@ -454,8 +459,8 @@ async function renderChannels(container) {
         const badge = !ch.configured
           ? h("span", { class: "badge warn" }, "未确认个性")
           : effective
-            ? h("span", { class: "badge good" }, "被动监听中")
-            : h("span", { class: "badge crit" }, globalOn ? "已暂停（仅 @）" : "受全局急刹暂停");
+            ? h("span", { class: "badge good" }, "已开白 · 监听中")
+            : h("span", { class: "badge crit" }, globalOn ? "未开白（仅 @）" : "受全局急刹暂停");
 
         return h("div", { class: "card" },
           h("div", { class: "row-head" },
@@ -464,11 +469,11 @@ async function renderChannels(container) {
               h("div", { class: "mono" }, `${ch.conversationKey}${ch.promptId ? ` · 关联 Prompt #${ch.promptId}` : ""} · 更新于 ${clock(ch.updatedAt)}`),
             ),
             h("div", { class: "actions", style: "margin-top:0" },
-              toggleSwitch(Boolean(ch.ambient_enabled), "被动监听", async (next, input) => {
+              toggleSwitch(Boolean(ch.ambient_enabled), "开白监听", async (next, input) => {
                 input.disabled = true;
                 try {
                   await api(`/channels/${ch.id}`, { method: "PUT", body: { ambient_enabled: next } });
-                  toast(next ? `已恢复 ${ch.title} 的被动监听` : `⏸️ 已暂停 ${ch.title} 的被动监听（仅主动 @ 触发）`);
+                  toast(next ? `✅ 已将 ${ch.title} 加入被动监听白名单` : `⏸️ 已暂停 ${ch.title} 的被动监听（仅主动 @ 触发）`);
                   renderCurrentTab();
                 } catch (err) {
                   input.checked = !next;
@@ -482,10 +487,10 @@ async function renderChannels(container) {
                 type: "button",
                 class: "sm danger",
                 onClick: async () => {
-                  if (!confirm(`确认重置频道 ${ch.conversationKey} 的个性绑定？重置后将恢复为未配置（仅 @ 回复）。`)) return;
+                  if (!confirm(`确认重置频道 ${ch.conversationKey} 的个性与白名单？重置后将恢复为未配置（仅 @ 回复）。`)) return;
                   try {
                     await api(`/channels/${ch.id}`, { method: "DELETE" });
-                    toast("已重置该频道个性绑定");
+                    toast("已重置该频道个性与白名单");
                     renderCurrentTab();
                   } catch (err) { toast(err.message, true); }
                 },
@@ -495,9 +500,59 @@ async function renderChannels(container) {
           ch.summary && h("pre", { class: "body" }, ch.summary),
         );
       })
-    : [h("div", { class: "card empty" }, "目前还没有已配置个性的 Discord 频道。在频道里运行 /personality 设定个性后会出现在这里。")];
+    : [h("div", { class: "card empty" }, "目前还没有已配置的 Discord 频道。可点击上方「+ 添加频道白名单」，或在 Discord 频道里运行 /personality 设定个性。")];
 
-  container.replaceChildren(globalBrakeBanner(s), ...cards);
+  container.replaceChildren(globalBrakeBanner(s), toolbar, ...cards);
+}
+
+function openAddChannel(prompts) {
+  const channelIdEl = h("input", {
+    type: "text",
+    placeholder: "例如 1420345550582317088（Discord 开启开发者模式后右键频道复制 ID）",
+    required: true,
+  });
+  const presetSelect = h("select", null,
+    ...prompts.map((p, idx) => h("option", { value: String(p.id), selected: idx === 0 }, `${p.title} (ID #${p.id})`)),
+    h("option", { value: "", selected: prompts.length === 0 }, "自定义提示词…"),
+  );
+  const titleEl = h("input", { type: "text", placeholder: "例如：群聊吐槽猫" });
+  const promptEl = h("textarea", { placeholder: "输入这个频道专属的系统提示词…" });
+  const customWrap = h("div", { class: "dialog-fields" },
+    h("div", { class: "field" }, h("label", null, "自定义个性名称"), titleEl),
+    h("div", { class: "field" }, h("label", null, "自定义系统提示词"), promptEl),
+  );
+  const syncCustomVisibility = () => {
+    const isCustom = presetSelect.value === "";
+    customWrap.style.display = isCustom ? "flex" : "none";
+    titleEl.required = isCustom;
+    promptEl.required = isCustom;
+  };
+  presetSelect.addEventListener("change", syncCustomVisibility);
+  syncCustomVisibility();
+
+  const ambientEl = h("input", { type: "checkbox", checked: true });
+
+  openModal("添加 Discord 频道白名单", [
+    h("div", { class: "field" },
+      h("label", null, "Discord 频道 ID"),
+      channelIdEl,
+      h("div", { class: "help" }, "填纯数字 ID 即可（也支持粘贴 discord:xxx 格式）。"),
+    ),
+    h("div", { class: "field" }, h("label", null, "绑定个性"), presetSelect),
+    customWrap,
+    h("label", { class: "switch" }, ambientEl, h("span", { class: "slider" }), h("span", null, "立即开白允许被动监听 (ambient_enabled)")),
+  ], async () => {
+    const isCustom = presetSelect.value === "";
+    const body = {
+      channelId: channelIdEl.value,
+      promptId: isCustom ? null : Number(presetSelect.value),
+      ambient_enabled: ambientEl.checked,
+      ...(isCustom ? { title: titleEl.value, systemPrompt: promptEl.value } : {}),
+    };
+    await api("/channels", { method: "POST", body });
+    toast("✅ 已添加频道（下一条消息即生效）");
+    renderCurrentTab();
+  });
 }
 
 function openEditChannel(ch) {

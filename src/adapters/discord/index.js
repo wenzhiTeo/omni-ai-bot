@@ -81,16 +81,12 @@ export class DiscordAdapter {
     }
 
     isAmbientChannel(channelId) {
-        if (!this.config.DISCORD_AMBIENT_MODE) return false;
-        const allowed = this.config.DISCORD_AMBIENT_CHANNEL_IDS ?? [];
-        if (allowed.length > 0 && !allowed.includes(channelId)) return false;
-        // Group channels stay @mention-only until personality is confirmed and passive listening is enabled
+        // Default-deny: group channels stay @mention-only unless explicitly whitelisted
+        // in the database (configured personality + ambient_enabled = true) and global switch is on.
         const ps = this.services?.personalityService;
-        if (ps) {
-            const check = ps.isAmbientEnabledSync ?? ps.isConfiguredSync;
-            if (check && !check(`discord:${channelId}`)) return false;
-        }
-        return true;
+        if (!ps) return false;
+        const check = ps.isAmbientEnabledSync ?? ps.isConfiguredSync;
+        return Boolean(check && check(`discord:${channelId}`));
     }
 
     /** Immediately drops any queued debounce burst for a channel (e.g. when pausing passive listening). */

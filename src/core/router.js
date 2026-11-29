@@ -31,7 +31,7 @@ const ERROR_REPLIES = [
 ];
 
 const IMAGE_FAILED_REPLY = "图片没能下载下来，可以再发一次吗？🥺";
-const UNCONFIGURED_TIP = "\n\n_💡 本频道尚未设定我的个性，目前只在 `@我` 时回复；发送 `/personality` 可挑选或定制个性并开启群聊自然参与。_";
+const UNCONFIGURED_TIP = "\n\n_💡 本频道尚未设定我的个性，目前只在 `@我` 时回复；发送 `/personality` 可挑选或定制个性（如需开启免 `@` 旁听，需由管理员再发 `/listen on` 或在 `/admin` 开白）。_";
 
 const AMBIENT_GUIDANCE = [
     "你现在在一个群聊频道里，这条最新消息没有专门 @ 你。",
