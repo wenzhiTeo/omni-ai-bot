@@ -73,19 +73,57 @@ test("settings API reads, validates, updates, and triggers global brake callback
     await close();
 });
 
-test("channels API toggles per-channel ambient switch, triggers brake, and resets channel", async () => {
+test("channels API creates whitelisted channels, validates duplicates, toggles switch, triggers brake, and resets", async () => {
     const { base, models, pausedChannels, close } = await serve();
-    const ch = await models.ChannelPersonality.create({
-        conversationKey: "discord:1420345550582317088",
-        title: "测试个性",
-        systemPrompt: "你是测试助手",
-        configured: true,
-        ambient_enabled: true,
+    const presets = await models.Prompt.topPresets(3);
+
+    // Invalid channel ID rejected
+    const badId = await fetch(`${base}/admin/api/channels`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channelId: "#general", promptId: presets[0].id }),
     });
+    assert.equal(badId.status, 400);
+
+    // Create whitelisted channel from preset
+    const createdRes = await fetch(`${base}/admin/api/channels`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channelId: "1420345550582317088", promptId: presets[1].id, ambient_enabled: true }),
+    });
+    assert.equal(createdRes.status, 201);
+    const ch = await createdRes.json();
+    assert.equal(ch.conversationKey, "discord:1420345550582317088");
+    assert.equal(ch.promptId, presets[1].id);
+    assert.equal(ch.title, presets[1].title);
+    assert.equal(ch.configured, true);
+    assert.equal(ch.ambient_enabled, true);
+
+    // Duplicate channel rejected with 409
+    const dupRes = await fetch(`${base}/admin/api/channels`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channelId: "discord:1420345550582317088", promptId: presets[0].id }),
+    });
+    assert.equal(dupRes.status, 409);
+
+    // Create custom channel with ambient_enabled: false
+    const customRes = await fetch(`${base}/admin/api/channels`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            channelId: "999888777666",
+            title: "定制频道",
+            systemPrompt: "你是测试定制助手",
+            ambient_enabled: false,
+        }),
+    });
+    assert.equal(customRes.status, 201);
+    const customCh = await customRes.json();
+    assert.equal(customCh.ambient_enabled, false);
 
     const list = await (await fetch(`${base}/admin/api/channels`)).json();
-    assert.equal(list.length, 1);
-    assert.equal(list[0].ambient_enabled, true);
+    assert.equal(list.length, 2);
 
     const toggled = await (await fetch(`${base}/admin/api/channels/${ch.id}`, {
         method: "PUT",
@@ -97,7 +135,7 @@ test("channels API toggles per-channel ambient switch, triggers brake, and reset
 
     const del = await fetch(`${base}/admin/api/channels/${ch.id}`, { method: "DELETE" });
     assert.equal(del.status, 200);
-    assert.equal(await models.ChannelPersonality.count(), 0);
+    assert.equal(await models.ChannelPersonality.count(), 1);
     await close();
 });
 

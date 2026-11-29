@@ -256,13 +256,15 @@ test("DiscordAdapter: DM without mention, ambient mode, and multi-photo burst me
         config: {
             BLACKLISTED_CHANNEL_IDS: [],
             IS_MENTION_ONLY: true,
-            DISCORD_AMBIENT_MODE: true,
-            DISCORD_AMBIENT_CHANNEL_IDS: ["allowed-chan"],
             DISCORD_DEBOUNCE_MS: 20,
             IMAGE_DOWNLOAD_TIMEOUT: 1000,
             IMAGE_DOWNLOAD_RETRIES: 1,
         },
-        services: {},
+        services: {
+            personalityService: {
+                isAmbientEnabledSync: (key) => key === "discord:allowed-chan",
+            },
+        },
     });
     const botUser = { id: "bot-99" };
     adapter.client.destroy();

@@ -1,0 +1,60 @@
+name: Test & Deploy to Oracle VM
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Run unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm test
+
+  deploy:
+    name: Deploy via SSH
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure SSH key
+        env:
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          if [ -z "$SERVER_SSH_KEY" ] || [ -z "$SERVER_HOST" ]; then
+            echo "❌ Missing SERVER_SSH_KEY or SERVER_HOST in repository secrets."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Pull, update dependencies if needed, and restart pm2
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_APP_DIR: ${{ secrets.SERVER_APP_DIR }}
+        run: |
+          USER_NAME="${SERVER_USER:-ubuntu}"
+          APP_DIR_VAL="${SERVER_APP_DIR:-/home/${USER_NAME}/code_folder/simple-ai-bot}"
+          tr -d '\r' < scripts/remote-deploy.sh | \
+            ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 "${USER_NAME}@${SERVER_HOST}" \
+              "APP_DIR='${APP_DIR_VAL}' bash -s"

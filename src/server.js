@@ -40,13 +40,17 @@ export function adminGuard({ user, password }) {
 const STATUS_PAGE = fileURLToPath(new URL("./web/status.html", import.meta.url));
 
 /**
- * GET /status (the page) and GET /status.json (what it polls), both behind `guard`.
- * @param {{ getStatus: () => Promise<object>, guard: express.RequestHandler }} options
+ * GET / and GET /status (the status page) plus GET /status.json (what it polls).
+ * Pass `guard` to protect them, or omit `guard` for public read-only access.
+ * @param {{ getStatus: () => Promise<object>, guard?: express.RequestHandler }} options
  */
 export function statusRoutes({ getStatus, guard }) {
     const router = express.Router();
-    router.get("/status", guard, (req, res) => res.sendFile(STATUS_PAGE));
-    router.get("/status.json", guard, async (req, res, next) => {
+    const middleware = guard ? [guard] : [];
+    const sendPage = (req, res) => res.sendFile(STATUS_PAGE);
+    router.get("/", ...middleware, sendPage);
+    router.get("/status", ...middleware, sendPage);
+    router.get("/status.json", ...middleware, async (req, res, next) => {
         try {
             res.set("Cache-Control", "no-store").json(await getStatus());
         } catch (error) {
@@ -57,7 +61,7 @@ export function statusRoutes({ getStatus, guard }) {
 }
 
 /**
- * Starts the lightweight Express web server (/health, /status, /admin).
+ * Starts the lightweight Express web server (/health, /, /status, /admin).
  *
  * @param {object} [options]
  * @param {{path: string, router: express.Router}[]} [options.routes] extra routers, e.g. platform webhooks
@@ -65,7 +69,7 @@ export function statusRoutes({ getStatus, guard }) {
  * @param {() => Promise<object[]>} [options.listModels]
  * @param {(channelId: string) => void} [options.onPauseAmbient]
  * @param {() => void} [options.onPauseAllAmbient]
- * @param {() => Promise<object>} [options.getStatus] enables the /status page
+ * @param {() => Promise<object>} [options.getStatus] enables the / and /status pages
  * @returns {import("node:http").Server}
  */
 export default function startServer({ routes = [], models, listModels, onPauseAmbient, onPauseAllAmbient, getStatus } = {}) {
@@ -79,13 +83,18 @@ export default function startServer({ routes = [], models, listModels, onPauseAm
     for (const { path, router } of routes) app.use(path, router);
 
     const guard = adminGuard({ user: config.ADMIN_USER, password: config.ADMIN_PASSWORD });
-    if (getStatus) app.use(statusRoutes({ getStatus, guard }));
+    if (getStatus) {
+        app.use(statusRoutes({ getStatus, guard: config.STATUS_REQUIRE_AUTH ? guard : undefined }));
+    }
     if (models) app.use("/admin", guard, adminRoutes({ models, listModels, onPauseAmbient, onPauseAllAmbient }));
 
     return app.listen(config.ADMIN_PORT, () => {
         console.log(`✅ Express server running on port ${config.ADMIN_PORT}`);
         const access = config.ADMIN_PASSWORD ? "" : " (local-only, set ADMIN_PASSWORD for remote access)";
         if (models) console.log(`📊 Admin: http://localhost:${config.ADMIN_PORT}/admin${access}`);
-        if (getStatus) console.log(`🩺 Status: http://localhost:${config.ADMIN_PORT}/status${access}`);
+        if (getStatus) {
+            const statusAccess = config.STATUS_REQUIRE_AUTH ? access : " (public)";
+            console.log(`🩺 Status: http://localhost:${config.ADMIN_PORT}/${statusAccess}`);
+        }
     });
 }

@@ -44,12 +44,12 @@ export const helpCommand = {
                 },
                 {
                     name: '🎭 /personality',
-                    value: "Choose or customize this channel's bot personality and group listening",
+                    value: "Choose or customize this channel's bot personality (passive listening stays off until whitelisted)",
                     inline: true
                 },
                 {
                     name: '🛑 /listen',
-                    value: 'Pause (`off`), resume (`on`), or check (`status`) passive group listening',
+                    value: 'Whitelist (`on`, managers only), pause (`off`), or check (`status`) passive group listening',
                     inline: true
                 },
                 {

@@ -5,7 +5,7 @@ A Discord bot powered by Google Gemini AI with intelligent conversation, schedul
 ## 🎯 Key Features
 
 - **🤖 AI Chat**: Natural conversations using Google Gemini, with optional human-like ambient group participation and DMs on Discord
-- **🎭 Per-Channel Personality**: Onboard with Top 3 presets or let Gemini flesh out a custom soul via `/personality` before passive listening turns on
+- **🎭 Per-Channel Personality & Whitelist Listening**: Passive group listening is default-deny (`@mention` still works everywhere); set a channel persona via `/personality`, then whitelist it via admin `/listen on` or `/admin`
 - **📷 Image & PDF Analysis**: Upload images or PDFs for AI analysis, with burst multi-photo coalescing
 - **💸 Utility Bills (WhatsApp & Discord)**: Split monthly bills from text, photos, or PDFs (WhatsApp sends to `BILL_RECIPIENT`; Discord posts to the current or configured channel)
 - **⏰ Scheduled Reminders**: Set timed messages that auto-send
@@ -77,8 +77,8 @@ A Discord bot powered by Google Gemini AI with intelligent conversation, schedul
 /reminders               # List all your active reminders
 /clear-reminders         # Clear all your active reminders
 /reset                   # Clear the bot's memory of this channel
-/personality             # Pick Top 3 presets or craft a custom AI soul for this channel
-/listen off|on|status    # Pause/resume/check passive group listening (keeps personality; @mention still works)
+/personality             # Pick Top 3 presets or craft a custom AI soul for this channel (passive listening stays off by default)
+/listen on|off|status    # Whitelist (`on`, managers only), pause (`off`), or check (`status`) passive group listening
 /status                  # Bot & server status, only you see it (server managers only)
 ```
 
@@ -125,7 +125,7 @@ Anything else is normal AI chat. Sent bills are stored in the `bills` table.
 Visit `http://localhost:3000/admin` (zero-dependency built-in panel, protected by the same local-only / `ADMIN_PASSWORD` guard as `/status`) to:
 
 - **🎛️ Model Settings & Master Switch**: Change the Gemini model (with an on-demand **Fetch available models** button querying the Gemini API), temperature, reply length, history limit, and the global passive-listening emergency brake
-- **📢 Channels & Listening**: View per-channel Discord personalities and toggle passive listening per channel with one click
+- **📢 Channels & Listening**: Default-deny passive listening; add new Discord channels to the whitelist directly, edit channel personas, or toggle passive listening per channel with one click
 - **📝 Prompts**: Create, edit, and activate global default prompts (used by WhatsApp)
 - **🔄 Live Updates**: Every setting, listening toggle, and prompt edit applies on the next message, no restart
 - **💬 History, Reminders & Bills**: Filter/clear conversation history and manage reminders and bills
