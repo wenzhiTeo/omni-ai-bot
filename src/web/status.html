@@ -203,7 +203,18 @@ function renderOverall(health, fetchError) {
 function renderBot(bot) {
   if (bot.error) return section("机器人", sectionError(bot));
   const platforms = bot.platforms.length
-    ? bot.platforms.map((p) => statusCard(platformName(p.name), p.connected ? "good" : "critical", p.connected ? "已连接" : "未连接"))
+    ? bot.platforms.map((p) => {
+        let sub = null;
+        if (!p.connected && p.name === "whatsapp") {
+          sub = [
+            p.detail && h("div", null, p.detail),
+            h("div", { style: "margin-top:4px" }, h("a", { href: "/admin#whatsapp" }, "前往管理后台快速重连 / 重新配对 →")),
+          ];
+        } else if (!p.connected && p.detail) {
+          sub = p.detail;
+        }
+        return statusCard(platformName(p.name), p.connected ? "good" : "critical", p.connected ? "已连接" : "未连接", sub);
+      })
     : [statusCard("聊天平台", "warning", "未配置", "设置 DISCORD_TOKEN 或 WHATSAPP_PHONE")];
   const s = bot.settings;
   const cards = [

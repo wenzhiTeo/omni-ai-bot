@@ -177,3 +177,13 @@ test("assess: high swap use, full disk, heavy load and a bloated process", () =>
     assert.equal(health.problems.length, 4);
     assert.match(health.problems.at(-1).text, /接近 pm2 自动重启线/);
 });
+
+test("assess includes platform disconnect detail when provided by adapter", () => {
+    const status = oracleTrouble();
+    status.bot.platforms = [
+        { name: "discord", connected: true },
+        { name: "whatsapp", connected: false, detail: "405 客户端版本过旧，正在自动拉取最新 WA Web 版本重连" },
+    ];
+    const health = assess(status, NOW);
+    assert.equal(health.problems[0].text, "WhatsApp 未连接（405 客户端版本过旧，正在自动拉取最新 WA Web 版本重连）");
+});

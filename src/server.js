@@ -67,12 +67,13 @@ export function statusRoutes({ getStatus, guard }) {
  * @param {{path: string, router: express.Router}[]} [options.routes] extra routers, e.g. platform webhooks
  * @param {{ Setting, ChannelPersonality, Prompt, Message, Reminder, Bill }} [options.models]
  * @param {() => Promise<object[]>} [options.listModels]
+ * @param {object} [options.whatsapp] WhatsAppAdapter instance for quick reconnect / re-pair in /admin
  * @param {(channelId: string) => void} [options.onPauseAmbient]
  * @param {() => void} [options.onPauseAllAmbient]
  * @param {() => Promise<object>} [options.getStatus] enables the / and /status pages
  * @returns {import("node:http").Server}
  */
-export default function startServer({ routes = [], models, listModels, onPauseAmbient, onPauseAllAmbient, getStatus } = {}) {
+export default function startServer({ routes = [], models, listModels, whatsapp, onPauseAmbient, onPauseAllAmbient, getStatus } = {}) {
     const app = express();
 
     app.get("/health", (req, res) => {
@@ -86,7 +87,7 @@ export default function startServer({ routes = [], models, listModels, onPauseAm
     if (getStatus) {
         app.use(statusRoutes({ getStatus, guard: config.STATUS_REQUIRE_AUTH ? guard : undefined }));
     }
-    if (models) app.use("/admin", guard, adminRoutes({ models, listModels, onPauseAmbient, onPauseAllAmbient }));
+    if (models) app.use("/admin", guard, adminRoutes({ models, listModels, whatsapp, onPauseAmbient, onPauseAllAmbient }));
 
     return app.listen(config.ADMIN_PORT, () => {
         console.log(`✅ Express server running on port ${config.ADMIN_PORT}`);

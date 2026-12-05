@@ -356,10 +356,14 @@ scp ubuntu@<服务器IP>:~/simple-ai-bot/database.sqlite ./database-backup.sqlit
 **提醒时间差了几个小时**
 `.env` 里没设 `TZ`，或者设了之后没重启。
 
-**WhatsApp 显示 `logged out`**
-你在手机的"已关联的设备"里把它退出了，或者太久没上线被 WhatsApp 踢掉。删掉登录目录，重新配对：
+**WhatsApp 显示 `logged out` 或持续断线**
+打开管理后台 `/admin#whatsapp`（通过第 8 步的 SSH 隧道访问）：
+- 临时断线、版本过旧（`405`）或网络波动：点 **「🔄 刷新版本并立即重连」** 即可（不用重新配对）。
+- 手机"已关联的设备"退出或 `401 loggedOut`：点 **「📱 重置登录并获取新配对码」**，页面会直接显示 8 位配对码，无需手动 SSH 删目录和停 pm2。
+
+如果想手动在命令行重置：
 ```bash
-rm -rf ~/simple-ai-bot/whatsapp-auth
+rm -rf ~/code_folder/simple-ai-bot/whatsapp-auth
 ```
 然后 `pm2 stop ai-bot`，按第 5 步用 `node index.js` 拿新的配对码，配对成功后 `Ctrl+C`，再 `pm2 start ai-bot`。
 

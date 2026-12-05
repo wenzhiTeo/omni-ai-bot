@@ -26,10 +26,11 @@ const normalizeDiscordChannelKey = (raw) => {
  * @param {object} deps
  * @param {{ Setting, ChannelPersonality, Prompt, Message, Reminder, Bill }} deps.models
  * @param {() => Promise<object[]>} [deps.listModels] on-demand Gemini model catalog query
+ * @param {object} [deps.whatsapp] WhatsAppAdapter instance for status / quick reconnect / re-pair
  * @param {(channelId: string) => void} [deps.onPauseAmbient]
  * @param {() => void} [deps.onPauseAllAmbient]
  */
-export function adminRoutes({ models, listModels, onPauseAmbient, onPauseAllAmbient }) {
+export function adminRoutes({ models, listModels, whatsapp, onPauseAmbient, onPauseAllAmbient }) {
     const { Setting, ChannelPersonality, Prompt, Message, Reminder, Bill } = models;
     const router = express.Router();
 
@@ -49,6 +50,32 @@ export function adminRoutes({ models, listModels, onPauseAmbient, onPauseAllAmbi
         if (!listModels) return res.status(501).json({ error: "未配置可用模型查询接口" });
         const list = await listModels();
         res.json({ models: list, fetchedAt: new Date().toISOString() });
+    }));
+
+    // --- WhatsApp Connection Control (quick reconnect & re-pair) ---
+    api.get("/whatsapp", asyncRoute(async (req, res) => {
+        if (!whatsapp?.getConnectionInfo) {
+            return res.json({ enabled: false, connected: false, state: "disabled" });
+        }
+        res.json(whatsapp.getConnectionInfo());
+    }));
+
+    api.post("/whatsapp/reconnect", asyncRoute(async (req, res) => {
+        if (!whatsapp?.reconnect) {
+            return res.status(501).json({ error: "未启用 WhatsApp（请先在 .env 配置 WHATSAPP_PHONE）" });
+        }
+        const refreshVersion = req.body?.refreshVersion !== false;
+        const info = await whatsapp.reconnect({ refreshVersion });
+        res.json(info);
+    }));
+
+    api.post("/whatsapp/repair", asyncRoute(async (req, res) => {
+        if (!whatsapp?.repair) {
+            return res.status(501).json({ error: "未启用 WhatsApp（请先在 .env 配置 WHATSAPP_PHONE）" });
+        }
+        const phone = typeof req.body?.phone === "string" && req.body.phone.trim() ? req.body.phone.trim() : null;
+        const result = await whatsapp.repair({ phone });
+        res.json(result);
     }));
 
     // --- Settings (single row id = 1) ---
