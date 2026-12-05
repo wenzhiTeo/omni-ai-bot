@@ -27,7 +27,15 @@ export function createStatusCollector({ adapters, router, models, databasePath }
                     ? { name, connected: Boolean(adapter.connected), detail }
                     : { name, connected: Boolean(adapter.connected) };
             }),
-            settings,
+            // Only expose non-sensitive model settings on /status (never billRecipient / alertChannelId)
+            settings: settings
+                ? {
+                    model: settings.model,
+                    temperature: settings.temperature,
+                    maxOutputTokens: settings.maxOutputTokens,
+                    historyLimit: settings.historyLimit,
+                }
+                : null,
             prompt: prompt?.title ?? null,
             ...router.stats(),
         };
