@@ -81,6 +81,8 @@ test("status collector reports bot, data, process and system", async () => {
 
     assert.deepEqual(status.bot.platforms, [{ name: "discord", connected: true }, { name: "whatsapp", connected: false }]);
     assert.equal(status.bot.settings.model, "gemini-test");
+    assert.equal("billRecipient" in status.bot.settings, false, "public /status must not expose billRecipient");
+    assert.equal("alertChannelId" in status.bot.settings, false, "public /status must not expose alertChannelId");
     assert.equal(status.bot.prompt, "Cat");
     assert.equal(status.bot.handled, 5);
     assert.deepEqual(
@@ -101,6 +103,8 @@ test("a failing section is reported as an error without breaking the others", as
 
     assert.deepEqual(status.data, { error: "database is locked" });
     assert.equal(status.bot.settings.model, "gemini-test");
+    assert.equal("billRecipient" in status.bot.settings, false, "public /status must not expose billRecipient");
+    assert.equal("alertChannelId" in status.bot.settings, false, "public /status must not expose alertChannelId");
     assert.ok(status.system.memory.totalBytes > 0);
 });
 
