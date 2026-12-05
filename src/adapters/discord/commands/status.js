@@ -31,7 +31,7 @@ export function buildStatusEmbed(status, now = Date.now()) {
             {
                 name: '平台',
                 value: bot.platforms.length
-                    ? bot.platforms.map((p) => `${platformName(p.name)} ${p.connected ? '✅' : '❌'}`).join('\n')
+                    ? bot.platforms.map((p) => `${platformName(p.name)} ${p.connected ? '✅' : '❌'}${!p.connected && p.detail ? `（${p.detail}）` : ''}`).join('\n')
                     : '⚠️ 未配置',
                 inline: true,
             },

@@ -1,8 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm, writeFile, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DisconnectReason, proto } from "@whiskeysockets/baileys";
 
 process.env.GEMINI_API_KEY ||= "test-key";
-const { WhatsAppAdapter, isOwnSelfChatMessage, messageText, toJid } = await import("../src/adapters/whatsapp/index.js");
+const {
+    WhatsAppAdapter,
+    describeDisconnect,
+    isOwnSelfChatMessage,
+    messageText,
+    shouldSyncWhatsAppHistory,
+    toJid,
+} = await import("../src/adapters/whatsapp/index.js");
 
 const me = { id: "60123456789:12@s.whatsapp.net", lid: "98765432101234:12@lid" };
 
@@ -74,4 +86,179 @@ test("replies in your own chat are prefixed so the bot never answers itself", as
         { jid: "60123456789@s.whatsapp.net", content: { text: "🤖 hello" } },
         { jid: "60111111111@s.whatsapp.net", content: { text: "bill" } },
     ]);
+});
+
+test("history sync allows INITIAL_BOOTSTRAP for LID mappings while skipping old chats", () => {
+    assert.equal(shouldSyncWhatsAppHistory({ syncType: proto.HistorySync.HistorySyncType.INITIAL_BOOTSTRAP }), true);
+    assert.equal(shouldSyncWhatsAppHistory({ syncType: proto.HistorySync.HistorySyncType.FULL }), false);
+    assert.equal(shouldSyncWhatsAppHistory({ syncType: proto.HistorySync.HistorySyncType.RECENT }), false);
+    assert.equal(shouldSyncWhatsAppHistory({ syncType: proto.HistorySync.HistorySyncType.ON_DEMAND }), false);
+});
+
+test("describeDisconnect classifies 405, 401, 440, 515 and transient codes", () => {
+    assert.equal(describeDisconnect(405).refreshVersion, true);
+    assert.equal(describeDisconnect(DisconnectReason.loggedOut).terminal, true);
+    assert.equal(describeDisconnect(DisconnectReason.connectionReplaced).conflict, true);
+    assert.equal(describeDisconnect(DisconnectReason.restartRequired).immediate, true);
+    assert.equal(describeDisconnect(DisconnectReason.connectionClosed).reason, "connectionClosed");
+});
+
+function makeMockSocketFactory({ registered = true, pairingCode = "ABCDEFGH" } = {}) {
+    const sockets = [];
+    const createSocket = (opts) => {
+        const ev = new EventEmitter();
+        const sock = {
+            opts,
+            ev,
+            user: { id: "60123456789:12@s.whatsapp.net" },
+            authState: { creds: { registered } },
+            ended: false,
+            end() { this.ended = true; },
+            ws: { close() { sock.ended = true; } },
+            async requestPairingCode(phone) {
+                sock.pairedPhone = phone;
+                return pairingCode;
+            },
+        };
+        sockets.push(sock);
+        return sock;
+    };
+    const loadAuthState = async () => ({
+        state: { creds: { registered }, keys: { get: async () => ({}), set: async () => {} } },
+        saveCreds: async () => {},
+    });
+    return { sockets, createSocket, loadAuthState };
+}
+
+const quietLogger = { log() {}, warn() {}, error() {} };
+
+test("405 disconnect invalidates cached WA version and reconnects with fresh version", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "wa-405-"));
+    try {
+        const mock = makeMockSocketFactory();
+        let versionCalls = 0;
+        const a = new WhatsAppAdapter({
+            config: { WHATSAPP_AUTH_DIR: dir, WHATSAPP_PHONE: "60123456789" },
+            logger: quietLogger,
+            fetchVersion: async () => {
+                versionCalls++;
+                return versionCalls === 1
+                    ? { version: [2, 3000, 1043857760], source: "wa-web" }
+                    : { version: [2, 3000, 1057536656], source: "wa-web" };
+            },
+            createSocket: mock.createSocket,
+            loadAuthState: mock.loadAuthState,
+        });
+
+        await a.start(() => {});
+        assert.deepEqual(mock.sockets[0].opts.version, [2, 3000, 1043857760]);
+        assert.equal(versionCalls, 1);
+
+        // Routine connect while cache is warm reuses cached version
+        await a.connect();
+        assert.equal(versionCalls, 1);
+
+        // Simulate 405 Method Not Allowed (outdated WA Web version)
+        const current = mock.sockets.at(-1);
+        await a.onConnectionUpdate(current, {
+            connection: "close",
+            lastDisconnect: { error: { output: { statusCode: 405 }, message: "Connection Failure" } },
+        });
+        assert.equal(a.cachedVersion, null, "405 must invalidate cached WA version");
+        assert.match(a.getStatusSummary(), /405/);
+
+        // Manual quick reconnect pulls fresh version immediately
+        await a.reconnect();
+        assert.equal(versionCalls, 2);
+        assert.deepEqual(mock.sockets.at(-1).opts.version, [2, 3000, 1057536656]);
+        a.stop();
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("401 loggedOut and repeated 440 conflict pause auto-reconnect and expose clear status", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "wa-codes-"));
+    try {
+        const mock = makeMockSocketFactory();
+        const a = new WhatsAppAdapter({
+            config: { WHATSAPP_AUTH_DIR: dir, WHATSAPP_PHONE: "60123456789" },
+            logger: quietLogger,
+            fetchVersion: async () => ({ version: [2, 3000, 1057536656], source: "wa-web" }),
+            createSocket: mock.createSocket,
+            loadAuthState: mock.loadAuthState,
+        });
+
+        await a.start(() => {});
+        const s1 = mock.sockets[0];
+        await a.onConnectionUpdate(s1, {
+            connection: "close",
+            lastDisconnect: { error: { output: { statusCode: DisconnectReason.loggedOut } } },
+        });
+        assert.equal(a.state, "logged_out");
+        assert.equal(a.reconnectTimer, null, "loggedOut must not schedule reconnect");
+        assert.match(a.getStatusSummary(), /401/);
+
+        // Manual reconnect resets state; simulate two consecutive 440 conflicts
+        await a.reconnect();
+        const s2 = mock.sockets.at(-1);
+        await a.onConnectionUpdate(s2, {
+            connection: "close",
+            lastDisconnect: { error: { output: { statusCode: DisconnectReason.connectionReplaced } } },
+        });
+        assert.ok(a.reconnectTimer, "first 440 schedules one delayed retry");
+
+        await a.connect();
+        const s3 = mock.sockets.at(-1);
+        await a.onConnectionUpdate(s3, {
+            connection: "close",
+            lastDisconnect: { error: { output: { statusCode: DisconnectReason.connectionReplaced } } },
+        });
+        assert.equal(a.state, "conflict");
+        assert.equal(a.reconnectTimer, null, "repeated 440 must stop auto-reconnect loop");
+        assert.match(a.getStatusSummary(), /440/);
+        a.stop();
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("repair wipes auth dir, generates formatted pairing code, and clears it once connected", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "wa-repair-"));
+    try {
+        await writeFile(path.join(dir, "stale-creds.json"), "{}");
+        const mock = makeMockSocketFactory({ registered: false, pairingCode: "ABCD1234" });
+        const a = new WhatsAppAdapter({
+            config: { WHATSAPP_AUTH_DIR: dir, WHATSAPP_PHONE: "+60 12-345 6789" },
+            logger: quietLogger,
+            fetchVersion: async () => ({ version: [2, 3000, 1057536656], source: "wa-web" }),
+            createSocket: (opts) => {
+                const sock = mock.createSocket(opts);
+                // Simulate Baileys emitting QR shortly after connect when unregistered
+                queueMicrotask(() => {
+                    sock.ev.emit("connection.update", { qr: "mock-qr-data" });
+                });
+                return sock;
+            },
+            loadAuthState: mock.loadAuthState,
+        });
+
+        const res = await a.repair({ timeoutMs: 2000 });
+        assert.equal(res.pairingCode.code, "ABCD-1234");
+        assert.equal(a.state, "pairing");
+        assert.equal(mock.sockets[0].pairedPhone, "60123456789");
+        assert.deepEqual(await readdir(dir), [], "stale auth files must be wiped before re-pairing");
+        assert.match(a.getStatusSummary(), /配对码/);
+
+        // Once paired & opened, pairingCode clears and status summary becomes null
+        mock.sockets[0].ev.emit("connection.update", { connection: "open" });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(a.connected, true);
+        assert.equal(a.state, "connected");
+        assert.equal(a.pairingCode, null);
+        assert.equal(a.getStatusSummary(), null);
+        a.stop();
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
 });

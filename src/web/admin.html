@@ -88,6 +88,20 @@
     border-left: 4px solid var(--good);
   }
   .banner.paused { border-left-color: var(--critical); }
+  .banner.warn { border-left-color: var(--warning); }
+  .pairing-box {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px;
+    padding: 14px 16px; border-radius: 10px; background: var(--surface-2);
+    border: 1px dashed var(--accent); margin-top: 12px;
+  }
+  .pairing-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 28px; font-weight: 700; letter-spacing: 0.14em; color: var(--accent);
+  }
+  .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 12px; }
+  .kv-item { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; }
+  .kv-label { font-size: 12px; color: var(--muted); }
+  .kv-val { font-weight: 600; margin-top: 2px; word-break: break-all; }
   .banner-title { font-weight: 600; font-size: 15px; }
   .help { color: var(--muted); font-size: 12px; margin-top: 3px; }
   .badge {
@@ -189,20 +203,23 @@
 const TABS = [
   { id: "settings", label: "⚙️ 模型与总开关" },
   { id: "channels", label: "📢 频道与监听" },
+  { id: "whatsapp", label: "📱 WhatsApp" },
   { id: "prompts", label: "🎭 个性提示词" },
   { id: "messages", label: "💬 对话历史" },
   { id: "reminders", label: "⏰ 定时提醒" },
   { id: "bills", label: "💸 水电费账单" },
 ];
 
+const initialHashTab = window.location.hash.replace(/^#/, "");
 const state = {
-  tab: "settings",
+  tab: TABS.some((t) => t.id === initialHashTab) ? initialHashTab : "settings",
   settings: null,
   availableModels: null,
   modelsFetchedAt: null,
   msgKey: "",
   msgOffset: 0,
   msgLimit: 40,
+  waPollTimer: null,
 };
 
 /** Safe DOM builder: strings always become text nodes (XSS-safe). */
@@ -788,22 +805,171 @@ async function renderBills(container) {
   )));
 }
 
+// --- Tab 3: WhatsApp ---
+function stopWhatsAppPoll() {
+  if (state.waPollTimer) {
+    clearTimeout(state.waPollTimer);
+    state.waPollTimer = null;
+  }
+}
+
+async function renderWhatsApp(container, { silent = false } = {}) {
+  stopWhatsAppPoll();
+  const info = await api("/whatsapp");
+
+  if (!info.enabled) {
+    container.replaceChildren(
+      h("div", { class: "card empty" }, "WhatsApp 未启用。请在服务器 .env 配置 WHATSAPP_PHONE 并重启 pm2 后在此管理连接与配对。"),
+    );
+    return;
+  }
+
+  const stateMeta = {
+    connected: { cls: "", badgeCls: "good", title: "✅ WhatsApp 已连接", desc: "可正常接收「给自己发消息」水电费与聊天请求。" },
+    connecting: { cls: " warn", badgeCls: "warn", title: "🔄 WhatsApp 正在连接…", desc: "正在与 WhatsApp 服务端握手，页面每 3 秒自动刷新。" },
+    reconnecting: { cls: " warn", badgeCls: "warn", title: "🔄 WhatsApp 正在自动重连…", desc: info.lastDisconnect?.label || "网络波动重连中，可点击下方按钮立即重试。" },
+    pairing: { cls: " warn", badgeCls: "warn", title: "📱 等待手机输入配对码", desc: "请在手机 WhatsApp 输入下方 8 位配对码，成功后会自动切回「已连接」。" },
+    logged_out: { cls: " paused", badgeCls: "crit", title: "❌ WhatsApp 已登出", desc: info.lastDisconnect?.label || "请点击下方「重置登录并获取配对码」重新关联手机。" },
+    conflict: { cls: " paused", badgeCls: "crit", title: "⚠️ WhatsApp 多端登录冲突 (440)", desc: info.lastDisconnect?.label || "请确认本机或其他服务器未运行同一份 whatsapp-auth，然后点击「立即重连」。" },
+    disconnected: { cls: " paused", badgeCls: "crit", title: "❌ WhatsApp 未连接", desc: info.lastDisconnect?.label || "点击下方「立即重连」尝试恢复。" },
+  }[info.state] || { cls: " paused", badgeCls: "crit", title: `WhatsApp 状态：${info.state}`, desc: "" };
+
+  const reconnectBtn = h("button", {
+    type: "button",
+    class: "primary",
+    onClick: async () => {
+      reconnectBtn.disabled = true;
+      reconnectBtn.textContent = "重连中…";
+      try {
+        await api("/whatsapp/reconnect", { method: "POST", body: { refreshVersion: true } });
+        toast("🔄 已刷新 WA Web 版本并发起立即重连");
+        renderWhatsApp(container, { silent: true });
+      } catch (err) {
+        toast("重连失败：" + err.message, true);
+        reconnectBtn.disabled = false;
+        reconnectBtn.textContent = "🔄 刷新版本并立即重连";
+      }
+    },
+  }, "🔄 刷新版本并立即重连");
+
+  const repairBtn = h("button", {
+    type: "button",
+    class: "danger",
+    onClick: async () => {
+      if (!confirm("确认清空当前 whatsapp-auth 登录信息并重新获取 8 位配对码吗？\n\n如果只是临时掉线或 405 版本过旧，请优先点「刷新版本并立即重连」。")) return;
+      repairBtn.disabled = true;
+      reconnectBtn.disabled = true;
+      repairBtn.textContent = "正在申请新配对码…";
+      try {
+        const res = await api("/whatsapp/repair", { method: "POST", body: {} });
+        toast(res.pairingCode?.code ? `📱 已生成新配对码：${res.pairingCode.code}` : "已发起重新配对");
+        renderWhatsApp(container, { silent: true });
+      } catch (err) {
+        toast("重新配对失败：" + err.message, true);
+        renderWhatsApp(container, { silent: true });
+      }
+    },
+  }, "📱 重置登录并获取新配对码");
+
+  const banner = h("div", { class: "card banner" + stateMeta.cls },
+    h("div", null,
+      h("div", { class: "banner-title" }, stateMeta.title),
+      h("div", { class: "help" }, stateMeta.desc),
+    ),
+    h("span", { class: "badge " + stateMeta.badgeCls }, info.connected ? "在线" : info.state),
+  );
+
+  const pairingCard = info.pairingCode && h("div", { class: "card" },
+    h("h2", null, "📱 手机配对码（无需 SSH）"),
+    h("div", { class: "pairing-box" },
+      h("div", { class: "pairing-code" }, info.pairingCode.code),
+      h("button", {
+        type: "button",
+        class: "sm",
+        onClick: async () => {
+          try {
+            await navigator.clipboard.writeText(info.pairingCode.code);
+            toast("✅ 已复制配对码 " + info.pairingCode.code);
+          } catch {
+            toast("请手动复制：" + info.pairingCode.code);
+          }
+        },
+      }, "📋 复制配对码"),
+      h("span", { class: "help" }, "生成于 " + clock(info.pairingCode.requestedAt)),
+    ),
+    h("div", { class: "help", style: "margin-top:10px" },
+      "操作步骤：手机打开 WhatsApp → 设置 → 已关联的设备 → 关联新设备 → 选择「改用电话号码关联」→ 输入上方 8 位配对码。配对成功后本页会自动变为「已连接」。"),
+  );
+
+  const details = h("div", { class: "card" },
+    h("h2", null, "连接详情与快捷操作"),
+    h("div", { class: "kv-grid" },
+      h("div", { class: "kv-item" },
+        h("div", { class: "kv-label" }, "当前 WA Web 协议版本"),
+        h("div", { class: "kv-val mono" }, info.version || "尚未获取"),
+      ),
+      h("div", { class: "kv-item" },
+        h("div", { class: "kv-label" }, "已关联账号 / 手机号"),
+        h("div", { class: "kv-val mono" }, info.user || info.maskedPhone || "—"),
+      ),
+      h("div", { class: "kv-item" },
+        h("div", { class: "kv-label" }, "最近一次连上时间"),
+        h("div", { class: "kv-val" }, clock(info.connectedAt)),
+      ),
+      h("div", { class: "kv-item" },
+        h("div", { class: "kv-label" }, "自动重连计数"),
+        h("div", { class: "kv-val" }, `${info.reconnectAttempts ?? 0} 次`),
+      ),
+    ),
+    info.lastDisconnect && h("pre", { class: "body" }, [
+      `最近断线：${clock(info.lastDisconnect.at)}`,
+      `状态码 / 原因：${info.lastDisconnect.statusCode ?? "未知"} (${info.lastDisconnect.reason})`,
+      `说明：${info.lastDisconnect.label}`,
+      info.lastDisconnect.message ? `原始错误：${info.lastDisconnect.message}` : null,
+      info.lastDisconnect.willRetry && info.lastDisconnect.nextRetryAt
+        ? `下次自动重试：${clock(info.lastDisconnect.nextRetryAt)}`
+        : null,
+    ].filter(Boolean).join("\n")),
+    h("div", { class: "actions" }, reconnectBtn, repairBtn),
+    h("div", { class: "help", style: "margin-top:8px" },
+      "「刷新版本并立即重连」会保留现有登录态并强制拉取最新 WA Web 版本（适合 405 / 408 / 428 / 440）；「重置登录并获取新配对码」会清空本地登录态并重新配对（适合 401 已登出）。"),
+  );
+
+  container.replaceChildren(banner, pairingCard, details);
+
+  if (!info.connected && state.tab === "whatsapp") {
+    state.waPollTimer = setTimeout(() => {
+      if (state.tab === "whatsapp") {
+        renderWhatsApp(container, { silent: true }).catch(() => {});
+      }
+    }, 3000);
+  }
+}
+
 function renderTabs() {
   document.getElementById("tabs").replaceChildren(...TABS.map((t) =>
     h("button", {
       type: "button",
       class: "tab" + (state.tab === t.id ? " active" : ""),
-      onClick: () => { state.tab = t.id; renderTabs(); renderCurrentTab(); },
+      onClick: () => {
+        stopWhatsAppPoll();
+        state.tab = t.id;
+        history.replaceState(null, "", "#" + t.id);
+        renderTabs();
+        renderCurrentTab();
+      },
     }, t.label),
   ));
 }
 
 async function renderCurrentTab() {
+  stopWhatsAppPoll();
   const view = document.getElementById("view");
   view.replaceChildren(h("div", { class: "card empty" }, "加载中…"));
   try {
     if (state.tab === "settings") await renderSettings(view);
     else if (state.tab === "channels") await renderChannels(view);
+    else if (state.tab === "whatsapp") await renderWhatsApp(view);
     else if (state.tab === "prompts") await renderPrompts(view);
     else if (state.tab === "messages") await renderMessages(view);
     else if (state.tab === "reminders") await renderReminders(view);

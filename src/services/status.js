@@ -21,7 +21,12 @@ export function createStatusCollector({ adapters, router, models, databasePath }
     async function bot() {
         const [settings, prompt] = await Promise.all([Setting.current(), Prompt.getActive()]);
         return {
-            platforms: [...adapters.entries()].map(([name, adapter]) => ({ name, connected: Boolean(adapter.connected) })),
+            platforms: [...adapters.entries()].map(([name, adapter]) => {
+                const detail = adapter.getStatusSummary?.();
+                return detail
+                    ? { name, connected: Boolean(adapter.connected), detail }
+                    : { name, connected: Boolean(adapter.connected) };
+            }),
             settings,
             prompt: prompt?.title ?? null,
             ...router.stats(),
@@ -104,7 +109,11 @@ export function assess({ bot, process: proc, system, data }, now = Date.now()) {
 
     if (bot.error) add("critical", "机器人信息读取失败");
     else {
-        for (const p of bot.platforms) if (!p.connected) add("critical", `${platformName(p.name)} 未连接`);
+        for (const p of bot.platforms) {
+            if (!p.connected) {
+                add("critical", p.detail ? `${platformName(p.name)} 未连接（${p.detail}）` : `${platformName(p.name)} 未连接`);
+            }
+        }
         if (bot.platforms.length === 0) add("warning", "没有配置任何聊天平台");
         if (bot.lastError && now - Date.parse(bot.lastError.at) < DAY_MS) {
             add("warning", `最近 24 小时内有回复失败（${ago(bot.lastError.at, now)}）`);

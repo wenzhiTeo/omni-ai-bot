@@ -4,7 +4,7 @@ import express from "express";
 import { adminRoutes } from "../src/adminRoutes.js";
 import { createTestDb } from "./helpers.js";
 
-async function serve({ guard = (req, res, next) => next(), listModels } = {}) {
+async function serve({ guard = (req, res, next) => next(), listModels, whatsapp } = {}) {
     const models = await createTestDb();
     await models.Prompt.seedDefaults();
     await models.Setting.seedDefaults({ model: "gemini-2.5-flash", maxOutputTokens: 4096, historyLimit: 20 });
@@ -16,6 +16,7 @@ async function serve({ guard = (req, res, next) => next(), listModels } = {}) {
     app.use("/admin", guard, adminRoutes({
         models,
         listModels,
+        whatsapp,
         onPauseAmbient: (id) => pausedChannels.push(id),
         onPauseAllAmbient: () => { pausedAllCount++; },
     }));
@@ -200,4 +201,56 @@ test("models API queries available Gemini models on demand", async () => {
     assert.equal(body.models[0].id, "gemini-2.5-flash");
     assert.ok(Date.parse(body.fetchedAt));
     await close();
+});
+
+test("whatsapp admin API reports status and triggers quick reconnect and re-pair", async () => {
+    // When WhatsApp is not configured
+    const off = await serve();
+    const offInfo = await (await fetch(`${off.base}/admin/api/whatsapp`)).json();
+    assert.equal(offInfo.enabled, false);
+    assert.equal((await fetch(`${off.base}/admin/api/whatsapp/reconnect`, { method: "POST" })).status, 501);
+    assert.equal((await fetch(`${off.base}/admin/api/whatsapp/repair`, { method: "POST" })).status, 501);
+    await off.close();
+
+    // When WhatsApp adapter is configured
+    const calls = [];
+    const whatsapp = {
+        getConnectionInfo: () => ({
+            enabled: true,
+            connected: false,
+            state: "reconnecting",
+            version: "2.3000.1057536656 (wa-web)",
+            lastDisconnect: { statusCode: 405, reason: "clientVersionOutdated", label: "405 客户端版本过旧" },
+        }),
+        reconnect: async (opts) => {
+            calls.push({ action: "reconnect", opts });
+            return { enabled: true, connected: false, state: "connecting" };
+        },
+        repair: async (opts) => {
+            calls.push({ action: "repair", opts });
+            return { pairingCode: { code: "WXYZ-9876" }, status: { enabled: true, connected: false, state: "pairing" } };
+        },
+    };
+    const on = await serve({ whatsapp });
+
+    const info = await (await fetch(`${on.base}/admin/api/whatsapp`)).json();
+    assert.equal(info.enabled, true);
+    assert.equal(info.lastDisconnect.statusCode, 405);
+
+    const reconn = await (await fetch(`${on.base}/admin/api/whatsapp/reconnect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshVersion: true }),
+    })).json();
+    assert.equal(reconn.state, "connecting");
+    assert.deepEqual(calls[0], { action: "reconnect", opts: { refreshVersion: true } });
+
+    const repair = await (await fetch(`${on.base}/admin/api/whatsapp/repair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+    })).json();
+    assert.equal(repair.pairingCode.code, "WXYZ-9876");
+    assert.equal(calls[1].action, "repair");
+    await on.close();
 });

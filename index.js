@@ -125,6 +125,7 @@ if (adapters.size === 0) {
 const server = startServer({
     models: { Prompt, Message, Reminder, Bill, Setting, ChannelPersonality },
     listModels: () => ai.listModels(),
+    whatsapp: adapters.get("whatsapp"),
     onPauseAmbient,
     onPauseAllAmbient,
     getStatus,
