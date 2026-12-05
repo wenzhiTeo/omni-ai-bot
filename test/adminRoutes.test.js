@@ -4,7 +4,7 @@ import express from "express";
 import { adminRoutes } from "../src/adminRoutes.js";
 import { createTestDb } from "./helpers.js";
 
-async function serve({ guard = (req, res, next) => next(), listModels, whatsapp } = {}) {
+async function serve({ guard = (req, res, next) => next(), listModels, whatsapp, resolveChannelMeta, createBackup } = {}) {
     const models = await createTestDb();
     await models.Prompt.seedDefaults();
     await models.Setting.seedDefaults({ model: "gemini-2.5-flash", maxOutputTokens: 4096, historyLimit: 20 });
@@ -17,6 +17,8 @@ async function serve({ guard = (req, res, next) => next(), listModels, whatsapp 
         models,
         listModels,
         whatsapp,
+        resolveChannelMeta,
+        createBackup,
         onPauseAmbient: (id) => pausedChannels.push(id),
         onPauseAllAmbient: () => { pausedAllCount++; },
     }));
@@ -253,4 +255,52 @@ test("whatsapp admin API reports status and triggers quick reconnect and re-pair
     assert.equal(repair.pairingCode.code, "WXYZ-9876");
     assert.equal(calls[1].action, "repair");
     await on.close();
+});
+
+test("admin API updates bill/alert settings, enriches Discord channel names, and downloads SQLite backup", async () => {
+    const { writeFile } = await import("node:fs/promises");
+    const { base, models, close } = await serve({
+        resolveChannelMeta: async (id) => (id === "1420345550582317088" ? { channelName: "日常闲聊", guildName: "好友群" } : null),
+        createBackup: async (targetPath) => {
+            await writeFile(targetPath, "SQLITE-SNAPSHOT");
+            return targetPath;
+        },
+    });
+
+    // Reject non-numeric alert_channel_id
+    const badAlert = await fetch(`${base}/admin/api/settings`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ alert_channel_id: "#ops" }),
+    });
+    assert.equal(badAlert.status, 400);
+
+    // Update bill_split, bill_recipient, and alert_channel_id
+    const updated = await (await fetch(`${base}/admin/api/settings`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bill_split: 3, bill_recipient: "60198765432", alert_channel_id: "1420345550582317088" }),
+    })).json();
+    assert.equal(updated.bill_split, 3);
+    assert.equal(updated.bill_recipient, "60198765432");
+    assert.equal(updated.alert_channel_id, "1420345550582317088");
+
+    // Channels include resolved Discord channelName + guildName
+    await models.ChannelPersonality.create({
+        conversationKey: "discord:1420345550582317088",
+        title: "黑猫",
+        systemPrompt: "喵",
+        configured: true,
+        ambient_enabled: true,
+    });
+    const channels = await (await fetch(`${base}/admin/api/channels`)).json();
+    assert.equal(channels[0].channelName, "日常闲聊");
+    assert.equal(channels[0].guildName, "好友群");
+
+    // Download backup snapshot
+    const backup = await fetch(`${base}/admin/api/backup`);
+    assert.equal(backup.status, 200);
+    assert.match(backup.headers.get("content-disposition"), /simple-ai-bot-\d{4}-\d{2}-\d{2}\.sqlite/);
+    assert.equal(await backup.text(), "SQLITE-SNAPSHOT");
+    await close();
 });

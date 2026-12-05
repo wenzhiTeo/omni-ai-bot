@@ -13,6 +13,7 @@ import makeWASocket, {
     useMultiFileAuthState,
 } from "@whiskeysockets/baileys";
 import pino from "pino";
+import { AttachmentTooLargeError, DEFAULT_MAX_BYTES } from "../../utils/download.js";
 
 /** Every message the bot writes into your own chat starts with this, so it never answers itself. */
 export const BOT_PREFIX = "🤖 ";
@@ -62,6 +63,20 @@ export function messageText(content) {
  */
 export function shouldSyncWhatsAppHistory({ syncType } = {}) {
     return syncType === proto.HistorySync.HistorySyncType.INITIAL_BOOTSTRAP;
+}
+
+/**
+ * Ignore WhatsApp groups, status broadcasts, and newsletters so Baileys skips unnecessary
+ * group sender-key traffic and avoids group-notification parser bugs.
+ * Keeps `allowedRecipient` if the user explicitly routes bills to a group JID.
+ */
+export function shouldIgnoreWhatsAppJid(jid, allowedRecipient = null) {
+    if (!jid) return false;
+    if (allowedRecipient) {
+        const target = toJid(allowedRecipient);
+        if (jid === target || areJidsSameUser(jid, target)) return false;
+    }
+    return isJidGroup(jid) || jid === "status@broadcast" || jid.endsWith("@broadcast") || jid.endsWith("@newsletter");
 }
 
 /** Maps Baileys disconnect status codes to clear behavior and user-facing explanations. */
@@ -177,6 +192,8 @@ export class WhatsAppAdapter {
         fetchVersion = fetchCurrentWaVersion,
         createSocket = makeWASocket,
         loadAuthState = useMultiFileAuthState,
+        onStateChange = null,
+        getBillRecipient = null,
         now = () => Date.now(),
     }) {
         this.config = config;
@@ -184,6 +201,8 @@ export class WhatsAppAdapter {
         this.fetchVersion = fetchVersion;
         this.createSocket = createSocket;
         this.loadAuthState = loadAuthState;
+        this.onStateChange = onStateChange;
+        this.getBillRecipient = getBillRecipient;
         this.now = now;
 
         this.sock = null;
@@ -206,12 +225,35 @@ export class WhatsAppAdapter {
         this.baileysLogger = pino({ level: config.ENABLE_DEBUG_LOGS ? "info" : "error" });
     }
 
+    notifyStateChange() {
+        if (!this.onStateChange) return;
+        try {
+            this.onStateChange(this.getConnectionInfo());
+        } catch (error) {
+            this.logger.error("❌ WhatsApp state listener failed:", error?.message ?? error);
+        }
+    }
+
     /** Returns once the socket is created; connecting (and pairing) continues in the background. */
     async start(onMessage) {
         this.onMessage = onMessage;
         this.stopping = false;
         await this.ensureAuthDir();
-        await this.connect();
+        try {
+            await this.connect();
+        } catch (error) {
+            this.logger.error("❌ Initial WhatsApp connect failed, scheduling retry:", error);
+            this.lastDisconnect = {
+                at: new Date(this.now()).toISOString(),
+                statusCode: null,
+                reason: "connectError",
+                label: `初始连接失败：${error?.message ?? error}`,
+                message: String(error?.message ?? error),
+                willRetry: true,
+                nextRetryAt: null,
+            };
+            this.scheduleReconnect(this.nextBackoffDelay());
+        }
     }
 
     async ensureAuthDir() {
@@ -294,6 +336,7 @@ export class WhatsAppAdapter {
             this.cleanupSocket(sock);
             if (this.sock === sock) this.sock = null;
             this.scheduleReconnect(this.nextBackoffDelay());
+            this.notifyStateChange();
         }, CONNECT_WATCHDOG_MS);
         this.connectWatchdog.unref?.();
     }
@@ -367,6 +410,7 @@ export class WhatsAppAdapter {
             markOnlineOnConnect: false,
             syncFullHistory: false,
             shouldSyncHistoryMessage: shouldSyncWhatsAppHistory,
+            shouldIgnoreJid: (jid) => shouldIgnoreWhatsAppJid(jid, this.getBillRecipient?.() ?? this.config.BILL_RECIPIENT),
             // Don't echo the bot's own sends back as incoming messages
             emitOwnEvents: false,
         });
@@ -412,6 +456,7 @@ export class WhatsAppAdapter {
             this.lastDisconnect = null;
             this.settlePairingWaiter(null, null);
             this.logger.log(`✅ WhatsApp connected as ${sock.user?.id}`);
+            this.notifyStateChange();
             return;
         }
 
@@ -443,6 +488,7 @@ export class WhatsAppAdapter {
                 this.pairingCode = null;
                 this.settlePairingWaiter(new Error(detail.label));
                 this.logger.error(`❌ WhatsApp disconnected (${status}): ${detail.label}`);
+                this.notifyStateChange();
                 return;
             }
 
@@ -455,12 +501,14 @@ export class WhatsAppAdapter {
                         `❌ WhatsApp session conflict (${status}) repeated ${this.consecutiveConflicts} times; ` +
                         "auto-reconnect paused to avoid kick-loop. Stop the other instance and click Reconnect in /admin."
                     );
+                    this.notifyStateChange();
                     return;
                 }
                 this.logger.warn(
                     `⚠️ WhatsApp disconnected (${status}: ${detail.reason}), retrying once in ${CONFLICT_RETRY_DELAY_MS / 1000}s`
                 );
                 this.scheduleReconnect(CONFLICT_RETRY_DELAY_MS);
+                this.notifyStateChange();
                 return;
             }
 
@@ -479,6 +527,7 @@ export class WhatsAppAdapter {
                 );
             }
             this.scheduleReconnect(delay, { forceRefreshVersion: Boolean(detail.refreshVersion) });
+            this.notifyStateChange();
         }
     }
 
@@ -626,13 +675,25 @@ export class WhatsAppAdapter {
 
         const media = content.imageMessage ?? content.documentMessage;
         const mimeType = media?.mimetype ?? "";
+        const maxBytes = this.config.MAX_ATTACHMENT_BYTES ?? DEFAULT_MAX_BYTES;
+        const mediaBytes = Number(media?.fileLength?.low ?? media?.fileLength ?? 0);
         const images = SUPPORTED_ATTACHMENT.test(mimeType)
             ? [{
                 mimeType: mimeType.split(";")[0],
-                load: () => downloadMediaMessage(raw, "buffer", {}, {
-                    logger: this.baileysLogger,
-                    reuploadRequest: this.sock.updateMediaMessage,
-                }),
+                load: () => {
+                    if (maxBytes > 0 && Number.isFinite(mediaBytes) && mediaBytes > maxBytes) {
+                        return Promise.reject(new AttachmentTooLargeError(maxBytes, mediaBytes));
+                    }
+                    return downloadMediaMessage(raw, "buffer", {}, {
+                        logger: this.baileysLogger,
+                        reuploadRequest: this.sock.updateMediaMessage,
+                    }).then((buf) => {
+                        if (maxBytes > 0 && buf.byteLength > maxBytes) {
+                            throw new AttachmentTooLargeError(maxBytes, buf.byteLength);
+                        }
+                        return buf;
+                    });
+                },
             }]
             : [];
 

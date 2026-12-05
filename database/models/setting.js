@@ -37,6 +37,30 @@ export default (sequelize) => {
             allowNull: false,
             defaultValue: true,
         },
+        bill_split: {
+            type: DataTypes.INTEGER,
+            allowNull: false,
+            defaultValue: 2,
+            validate: { min: 1, max: 50 },
+        },
+        bill_recipient: {
+            type: DataTypes.STRING,
+            allowNull: true,
+            defaultValue: null,
+            set(value) {
+                const cleaned = typeof value === "string" ? value.trim() : "";
+                this.setDataValue("bill_recipient", cleaned || null);
+            },
+        },
+        alert_channel_id: {
+            type: DataTypes.STRING,
+            allowNull: true,
+            defaultValue: null,
+            set(value) {
+                const cleaned = typeof value === "string" ? value.trim().replace(/^discord:/i, "") : "";
+                this.setDataValue("alert_channel_id", cleaned || null);
+            },
+        },
     }, {
         tableName: "settings",
         timestamps: true,
@@ -44,7 +68,15 @@ export default (sequelize) => {
     });
 
     /** Create the settings row from `defaults` unless it already exists. */
-    Setting.seedDefaults = async function ({ model, temperature = 0.9, maxOutputTokens, historyLimit }) {
+    Setting.seedDefaults = async function ({
+        model,
+        temperature = 0.9,
+        maxOutputTokens,
+        historyLimit,
+        billSplit = 2,
+        billRecipient = null,
+        alertChannelId = null,
+    }) {
         await this.findOrCreate({
             where: { id: 1 },
             defaults: {
@@ -52,13 +84,24 @@ export default (sequelize) => {
                 temperature,
                 max_output_tokens: maxOutputTokens,
                 history_limit: historyLimit,
+                bill_split: billSplit,
+                bill_recipient: billRecipient || null,
+                alert_channel_id: alertChannelId || null,
             },
         });
     };
 
     /**
      * Current settings in the shape the services use.
-     * @returns {Promise<{model: string, temperature: number, maxOutputTokens: number, historyLimit: number} | null>}
+     * @returns {Promise<{
+     *   model: string,
+     *   temperature: number,
+     *   maxOutputTokens: number,
+     *   historyLimit: number,
+     *   billSplit: number,
+     *   billRecipient: string | null,
+     *   alertChannelId: string | null
+     * } | null>}
      */
     Setting.current = async function () {
         const row = await this.findByPk(1);
@@ -68,6 +111,9 @@ export default (sequelize) => {
             temperature: row.temperature,
             maxOutputTokens: row.max_output_tokens,
             historyLimit: row.history_limit,
+            billSplit: row.bill_split ?? 2,
+            billRecipient: row.bill_recipient ?? null,
+            alertChannelId: row.alert_channel_id ?? null,
         };
     };
 

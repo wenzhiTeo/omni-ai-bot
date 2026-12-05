@@ -23,6 +23,9 @@ const config = {
     // Discord (the adapter is enabled when DISCORD_TOKEN is set)
     DISCORD_TOKEN: process.env.DISCORD_TOKEN,
     INIT_CHANNEL_ID: process.env.INIT_CHANNEL_ID,
+    // Optional Discord channel for operational alerts (e.g. WhatsApp disconnect/recovery; also editable in /admin)
+    DISCORD_ALERT_CHANNEL_ID: process.env.DISCORD_ALERT_CHANNEL_ID,
+    WHATSAPP_ALERT_GRACE_MS: nonNegInt(process.env.WHATSAPP_ALERT_GRACE_MS, 5 * 60 * 1000),
     BLACKLISTED_CHANNEL_IDS: list(process.env.BLACKLISTED_CHANNEL_IDS),
     IS_MENTION_ONLY: process.env.IS_MENTION_ONLY !== "false",
     MAX_MESSAGE_LENGTH: int(process.env.MAX_MESSAGE_LENGTH, 2000),
@@ -56,12 +59,17 @@ const config = {
     // Set true to protect / and /status with the same guard as /admin (default: public read-only)
     STATUS_REQUIRE_AUTH: process.env.STATUS_REQUIRE_AUTH === "true",
 
-    // Storage
+    // Storage & backups
     DATABASE_PATH: process.env.DATABASE_PATH || "database.sqlite",
+    BACKUP_DIR: process.env.BACKUP_DIR || "backups",
+    BACKUP_RETENTION_DAYS: process.env.BACKUP_RETENTION_DAYS === "0"
+        ? 0
+        : int(process.env.BACKUP_RETENTION_DAYS, 7),
 
-    // Image processing
+    // Image / PDF processing
     IMAGE_DOWNLOAD_TIMEOUT: int(process.env.IMAGE_DOWNLOAD_TIMEOUT, 15000),
     IMAGE_DOWNLOAD_RETRIES: int(process.env.IMAGE_DOWNLOAD_RETRIES, 3),
+    MAX_ATTACHMENT_BYTES: int(process.env.MAX_ATTACHMENT_BYTES, 15 * 1024 * 1024),
 
     ENABLE_DEBUG_LOGS: process.env.ENABLE_DEBUG_LOGS === "true",
 };

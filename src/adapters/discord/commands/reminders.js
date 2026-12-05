@@ -1,5 +1,6 @@
 // src/adapters/discord/commands/reminders.js
 import { SlashCommandBuilder, EmbedBuilder } from 'discord.js';
+import { formatRecurrence } from '../../../services/reminder.js';
 
 export const remindersCommand = {
     data: new SlashCommandBuilder()
@@ -23,9 +24,10 @@ export const remindersCommand = {
         // Discord allows at most 25 fields per embed
         reminders.slice(0, 25).forEach((reminder, index) => {
             const unix = Math.floor(reminder.dueAt.getTime() / 1000);
+            const repeat = formatRecurrence(reminder.recurrence);
             embed.addFields({
                 name: `${index + 1}. ${reminder.text.slice(0, 200)}`,
-                value: `🕐 <t:${unix}:f> (<t:${unix}:R>)`,
+                value: `🕐 <t:${unix}:f> (<t:${unix}:R>)${repeat ? ` · 🔁 ${repeat}` : ''}`,
                 inline: false
             });
         });

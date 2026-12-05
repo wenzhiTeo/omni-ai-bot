@@ -342,6 +342,9 @@ async function renderSettings(container) {
   const tempInput = h("input", { type: "number", step: "0.05", min: "0", max: "2", value: s.temperature, required: true });
   const tokensInput = h("input", { type: "number", step: "1", min: "1", max: "65536", value: s.max_output_tokens, required: true });
   const historyInput = h("input", { type: "number", step: "1", min: "0", max: "200", value: s.history_limit, required: true });
+  const billSplitInput = h("input", { type: "number", step: "1", min: "1", max: "50", value: s.bill_split ?? 2, required: true });
+  const billRecipientInput = h("input", { type: "text", value: s.bill_recipient ?? "", placeholder: "含国家码纯数字，如 60198765432（留空仅草稿）" });
+  const alertChannelInput = h("input", { type: "text", value: s.alert_channel_id ?? "", placeholder: "Discord 频道 ID（留空则关闭断线告警）" });
 
   const pickerSlot = h("div");
   function renderModelPicker() {
@@ -417,16 +420,19 @@ async function renderSettings(container) {
             temperature: Number(tempInput.value),
             max_output_tokens: Number(tokensInput.value),
             history_limit: Number(historyInput.value),
+            bill_split: Number(billSplitInput.value),
+            bill_recipient: billRecipientInput.value,
+            alert_channel_id: alertChannelInput.value,
           },
         });
-        toast("✅ 模型设置已保存（下一条消息即生效）");
+        toast("✅ 设置已保存（下一条消息即生效）");
         renderCurrentTab();
       } catch (err) {
         toast(err.message, true);
       }
     },
   },
-    h("h2", null, "Gemini 模型与记忆设置"),
+    h("h2", null, "Gemini 模型、水电费与告警设置"),
     h("div", { class: "field", style: "margin-bottom:14px" },
       h("label", null, "模型名 (model_name)"),
       h("div", { class: "input-row" }, modelInput, fetchModelsBtn),
@@ -449,6 +455,21 @@ async function renderSettings(container) {
         historyInput,
         h("div", { class: "help" }, "0 到 200（一问一答算 2 条），0 = 不带记忆。"),
       ),
+      h("div", { class: "field" },
+        h("label", null, "水电费分摊人数 (bill_split)"),
+        billSplitInput,
+        h("div", { class: "help" }, "1 到 50，WhatsApp 与 Discord 水电费实时生效。"),
+      ),
+      h("div", { class: "field" },
+        h("label", null, "WhatsApp 水电费收件人 (bill_recipient)"),
+        billRecipientInput,
+        h("div", { class: "help" }, "确认水电费后发送的目标号码，无需改 .env 重启。"),
+      ),
+      h("div", { class: "field" },
+        h("label", null, "WhatsApp 掉线告警 Discord 频道 ID"),
+        alertChannelInput,
+        h("div", { class: "help" }, "WhatsApp 持续离线超过 5 分钟或 401/440 时自动向该频道发告警。"),
+      ),
     ),
     h("div", { class: "actions" },
       h("button", { type: "submit", class: "primary" }, "保存设置"),
@@ -456,7 +477,19 @@ async function renderSettings(container) {
     ),
   );
 
-  container.replaceChildren(globalBrakeBanner(s), form);
+  const backupCard = h("div", { class: "card" },
+    h("div", { class: "row-head" },
+      h("div", null,
+        h("h2", { style: "margin-bottom:4px" }, "💾 数据库备份"),
+        h("div", { class: "help" }, "服务器每天凌晨 04:00 自动使用 SQLite VACUUM INTO 生成滚动备份（默认保留 7 天，放在 backups/）；也可随时一键下载当前一致性快照。"),
+      ),
+      h("a", { href: "/admin/api/backup", download: "" },
+        h("button", { type: "button" }, "💾 下载数据库备份"),
+      ),
+    ),
+  );
+
+  container.replaceChildren(globalBrakeBanner(s), form, backupCard);
 }
 
 // --- Tab 2: Channels ---
@@ -479,10 +512,18 @@ async function renderChannels(container) {
             ? h("span", { class: "badge good" }, "已开白 · 监听中")
             : h("span", { class: "badge crit" }, globalOn ? "未开白（仅 @）" : "受全局急刹暂停");
 
+        const locationLabel = ch.channelName
+          ? `#${ch.channelName}${ch.guildName ? ` · ${ch.guildName}` : ""}`
+          : (ch.guildName || null);
+
         return h("div", { class: "card" },
           h("div", { class: "row-head" },
             h("div", null,
-              h("div", { class: "row-title" }, ch.title, badge),
+              h("div", { class: "row-title" },
+                ch.title,
+                locationLabel && h("span", { class: "badge" }, locationLabel),
+                badge,
+              ),
               h("div", { class: "mono" }, `${ch.conversationKey}${ch.promptId ? ` · 关联 Prompt #${ch.promptId}` : ""} · 更新于 ${clock(ch.updatedAt)}`),
             ),
             h("div", { class: "actions", style: "margin-top:0" },
@@ -739,36 +780,48 @@ async function renderMessages(container) {
 }
 
 // --- Tab 5: Reminders ---
+function formatRepeat(rec) {
+  if (!rec) return null;
+  if (rec === "daily") return "每天";
+  if (rec === "weekly") return "每周";
+  const m = /^monthly(?::(\d{1,2}))?$/.exec(rec);
+  return m ? (m[1] ? `每月 ${m[1]} 号` : "每月") : rec;
+}
+
 async function renderReminders(container) {
   const rows = await api("/reminders");
   if (!rows.length) {
     container.replaceChildren(h("div", { class: "card empty" }, "暂无待发送的提醒。"));
     return;
   }
-  container.replaceChildren(...rows.map((r) => h("div", { class: "card" },
-    h("div", { class: "row-head" },
-      h("div", null,
-        h("div", { class: "row-title" },
-          h("span", { class: "badge" }, r.platform),
-          clock(r.dueAt),
+  container.replaceChildren(...rows.map((r) => {
+    const repeat = formatRepeat(r.recurrence);
+    return h("div", { class: "card" },
+      h("div", { class: "row-head" },
+        h("div", null,
+          h("div", { class: "row-title" },
+            h("span", { class: "badge" }, r.platform),
+            repeat && h("span", { class: "badge good" }, `🔁 ${repeat}`),
+            clock(r.dueAt),
+          ),
+          h("div", { class: "mono" }, `频道 ${r.conversationId} · 用户 ${r.userId}`),
         ),
-        h("div", { class: "mono" }, `频道 ${r.conversationId} · 用户 ${r.userId}`),
+        h("button", {
+          type: "button",
+          class: "sm danger",
+          onClick: async () => {
+            if (!confirm("确认删除这条提醒？")) return;
+            try {
+              await api(`/reminders/${r.id}`, { method: "DELETE" });
+              toast("已删除提醒");
+              renderCurrentTab();
+            } catch (err) { toast(err.message, true); }
+          },
+        }, "删除"),
       ),
-      h("button", {
-        type: "button",
-        class: "sm danger",
-        onClick: async () => {
-          if (!confirm("确认删除这条提醒？")) return;
-          try {
-            await api(`/reminders/${r.id}`, { method: "DELETE" });
-            toast("已删除提醒");
-            renderCurrentTab();
-          } catch (err) { toast(err.message, true); }
-        },
-      }, "删除"),
-    ),
-    h("pre", { class: "body" }, r.text),
-  )));
+      h("pre", { class: "body" }, r.text),
+    );
+  }));
 }
 
 // --- Tab 6: Bills ---

@@ -11,7 +11,10 @@ export async function pruneHistory(conversationStore, retentionDays, now = new D
 }
 
 /** Register all recurring jobs here. */
-export function setupCronJobs({ reminderService, conversationStore }, { historyRetentionDays }) {
+export function setupCronJobs(
+    { reminderService, conversationStore, runBackup },
+    { historyRetentionDays },
+) {
     const logFailure = (job) => (error) => console.error(`❌ ${job} failed:`, error);
 
     // Deliver due reminders (every minute)
@@ -24,11 +27,19 @@ export function setupCronJobs({ reminderService, conversationStore }, { historyR
     prune();
     const pruneJob = cron.schedule("0 3 * * *", prune);
 
+    // Rolling SQLite backup (daily at 04:00)
+    const backupJob = runBackup
+        ? cron.schedule("0 4 * * *", () => {
+            runBackup().catch(logFailure("Database backup"));
+        })
+        : null;
+
     console.log("✅ Cron jobs scheduled");
     return {
         stop() {
             reminderJob.stop();
             pruneJob.stop();
+            backupJob?.stop?.();
         },
     };
 }

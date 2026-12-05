@@ -12,6 +12,7 @@ const {
     describeDisconnect,
     isOwnSelfChatMessage,
     messageText,
+    shouldIgnoreWhatsAppJid,
     shouldSyncWhatsAppHistory,
     toJid,
 } = await import("../src/adapters/whatsapp/index.js");
@@ -93,6 +94,25 @@ test("history sync allows INITIAL_BOOTSTRAP for LID mappings while skipping old 
     assert.equal(shouldSyncWhatsAppHistory({ syncType: proto.HistorySync.HistorySyncType.FULL }), false);
     assert.equal(shouldSyncWhatsAppHistory({ syncType: proto.HistorySync.HistorySyncType.RECENT }), false);
     assert.equal(shouldSyncWhatsAppHistory({ syncType: proto.HistorySync.HistorySyncType.ON_DEMAND }), false);
+});
+
+test("shouldIgnoreWhatsAppJid filters groups, status broadcasts, and newsletters unless explicitly targeted", () => {
+    assert.equal(shouldIgnoreWhatsAppJid("120363000000@g.us"), true);
+    assert.equal(shouldIgnoreWhatsAppJid("status@broadcast"), true);
+    assert.equal(shouldIgnoreWhatsAppJid("12345@newsletter"), true);
+    assert.equal(shouldIgnoreWhatsAppJid("60123456789@s.whatsapp.net"), false);
+    assert.equal(shouldIgnoreWhatsAppJid("120363000000@g.us", "120363000000@g.us"), false);
+});
+
+test("normalize rejects oversized WhatsApp media before downloading", async () => {
+    const a = new WhatsAppAdapter({
+        config: { WHATSAPP_AUTH_DIR: "unused", WHATSAPP_PHONE: "60123456789", MAX_ATTACHMENT_BYTES: 1024 },
+    });
+    a.sock = { user: me };
+    const msg = a.normalize(own({
+        documentMessage: { mimetype: "application/pdf", fileLength: 2048 },
+    }));
+    await assert.rejects(() => msg.images[0].load(), { code: "ATTACHMENT_TOO_LARGE" });
 });
 
 test("describeDisconnect classifies 405, 401, 440, 515 and transient codes", () => {

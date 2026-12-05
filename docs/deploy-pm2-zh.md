@@ -82,7 +82,7 @@ cd ~
 git clone https://github.com/wenzhiTeo/simple-ai-bot.git
 ```
 ```bash
-cd ~/simple-ai-bot
+cd ~/code_folder/simple-ai-bot
 ```
 ```bash
 npm ci --omit=dev
@@ -116,8 +116,10 @@ nano .env
 | `INIT_CHANNEL_ID` | **建议留空**，原因见下 |
 | `ADMIN_PASSWORD` | 留空即可，后台通过 SSH 隧道访问（第 8 步） |
 | `WHATSAPP_PHONE` | 要用 WhatsApp 才填：你自己的号码，含国家码，只写数字，例如 `60123456789` |
-| `BILL_RECIPIENT` | WhatsApp 水电费发给谁，格式同上 |
-| `BILL_SPLIT` | 分摊人数，默认 `2` |
+| `BILL_RECIPIENT` | WhatsApp 水电费发给谁，格式同上（首次写入数据库，之后可在 `/admin` 直接改） |
+| `BILL_SPLIT` | 分摊人数，默认 `2`（之后可在 `/admin` 直接改） |
+| `DISCORD_ALERT_CHANNEL_ID` | 可选，WhatsApp 断线/恢复告警通知的 Discord 频道 ID（也可在 `/admin` 直接改） |
+| `STATUS_REQUIRE_AUTH` | 可选，设为 `true` 时 `/` 与 `/status` 也需要认证（公网暴露建议开启） |
 
 > **如何添加新的 Discord 频道并开启被动监听**：无需修改 `.env` 或重启服务。频道默认禁止被动监听（仅 `@机器人` 可回复）；先在频道里用 `/personality` 设定个性，再由服务器管理员发送 `/listen on`（或直接打开 `/admin` →「📢 频道与监听」点击「+ 添加频道白名单」/打开开关）即可实时生效。
 
@@ -131,7 +133,7 @@ nano 里按 `Ctrl+O` 回车保存，`Ctrl+X` 退出。
 
 **【本机】**（在项目目录里执行）
 ```bash
-scp database.sqlite ubuntu@<服务器IP>:~/simple-ai-bot/
+scp database.sqlite ubuntu@<服务器IP>:~/code_folder/simple-ai-bot/
 ```
 
 ---
@@ -184,7 +186,7 @@ pm2 是一个进程管理器：让程序在后台一直跑，崩溃了自动拉�
 sudo npm install -g pm2
 ```
 ```bash
-cd ~/simple-ai-bot
+cd ~/code_folder/simple-ai-bot
 ```
 ```bash
 pm2 start ecosystem.config.cjs
@@ -295,7 +297,7 @@ npm run deploy
 
 **【服务器】**
 ```bash
-cd ~/simple-ai-bot
+cd ~/code_folder/simple-ai-bot
 ```
 ```bash
 git pull
@@ -331,13 +333,16 @@ pm2 restart ai-bot
 
 ### 备份数据库
 
-所有数据（提示词、聊天历史、提醒、水电费记录）都在 `database.sqlite` 一个文件里。
+所有数据（提示词、频道白名单、聊天历史、提醒、水电费记录）都在 `database.sqlite` 一个文件里。
 
-`whatsapp-auth/` **不要备份或复制到别处**：拿到它就等于拿到你的 WhatsApp。丢了也没关系，重新配对即可。
+- **自动滚动备份**：程序每天凌晨 `04:00` 自动用 `VACUUM INTO` 生成一致性快照到 `backups/database-YYYY-MM-DD.sqlite`（默认保留 7 天）。
+- **网页一键下载**：打开 `/admin` →「⚙️ 模型与总开关」→ 点击 **「💾 下载数据库备份」**，无需 SSH。
 
-**【本机】**
+`whatsapp-auth/` **不要备份或复制到别处**：拿到它就等于拿到你的 WhatsApp。丢了也没关系，在 `/admin#whatsapp` 一键重新配对即可。
+
+**【本机】**（手动拉取备用）
 ```bash
-scp ubuntu@<服务器IP>:~/simple-ai-bot/database.sqlite ./database-backup.sqlite
+scp ubuntu@<服务器IP>:~/code_folder/simple-ai-bot/database.sqlite ./database-backup.sqlite
 ```
 
 ---

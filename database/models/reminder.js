@@ -9,6 +9,8 @@ export default (sequelize) =>
         userId: { type: DataTypes.STRING, allowNull: false },
         text: { type: DataTypes.TEXT, allowNull: false },
         dueAt: { type: DataTypes.DATE, allowNull: false },
+        // null (one-off) | "daily" | "weekly" | "monthly" | "monthly:DD"
+        recurrence: { type: DataTypes.STRING, allowNull: true, defaultValue: null },
     }, {
         tableName: "reminders",
         timestamps: true,

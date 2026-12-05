@@ -10,8 +10,15 @@ test("seedDefaults creates the row once and never overwrites admin edits", async
     assert.equal(await Setting.current(), null);
 
     await Setting.seedDefaults(defaults);
-    assert.deepEqual(await Setting.current(),
-        { model: "gemini-env", temperature: 0.9, maxOutputTokens: 4096, historyLimit: 20 });
+    assert.deepEqual(await Setting.current(), {
+        model: "gemini-env",
+        temperature: 0.9,
+        maxOutputTokens: 4096,
+        historyLimit: 20,
+        billSplit: 2,
+        billRecipient: null,
+        alertChannelId: null,
+    });
 
     await Setting.update({ model_name: "  gemini-admin  ", history_limit: 6 }, { where: { id: 1 }, individualHooks: true });
     await Setting.seedDefaults({ ...defaults, model: "gemini-env-changed" });
@@ -25,7 +32,7 @@ test("invalid values are rejected", async () => {
     const { Setting } = await createTestDb();
     await Setting.seedDefaults(defaults);
     const row = await Setting.findByPk(1);
-    for (const bad of [{ temperature: 3 }, { temperature: -1 }, { max_output_tokens: 0 }, { history_limit: -1 }, { model_name: "" }]) {
+    for (const bad of [{ temperature: 3 }, { temperature: -1 }, { max_output_tokens: 0 }, { history_limit: -1 }, { model_name: "" }, { bill_split: 0 }, { bill_split: 99 }]) {
         await assert.rejects(row.update(bad), { name: "SequelizeValidationError" }, JSON.stringify(bad));
         await row.reload();
     }

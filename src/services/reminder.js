@@ -1,6 +1,6 @@
 import { Op } from "sequelize";
 
-/** Reminders that could not be delivered are dropped once they are this overdue. */
+/** One-off reminders that could not be delivered are dropped once they are this overdue. */
 const GIVE_UP_AFTER_MS = 60 * 60 * 1000;
 
 /** Parse "930" / "1430" (HHMM) into { hours, minutes }, or null if invalid. */
@@ -20,6 +20,85 @@ export function nextOccurrence({ hours, minutes }, now = new Date()) {
     return due;
 }
 
+const daysInMonth = (year, monthIndex) => new Date(year, monthIndex + 1, 0).getDate();
+
+/**
+ * Next calendar date matching day-of-month `day` (1..31, clamped to month end) at hours:minutes strictly after `now`.
+ */
+export function nextMonthlyOccurrence({ hours, minutes, day }, now = new Date()) {
+    const anchorDay = Math.max(1, Math.min(31, Math.floor(day)));
+    let year = now.getFullYear();
+    let month = now.getMonth();
+    for (let step = 0; step < 3; step++) {
+        const clamped = Math.min(anchorDay, daysInMonth(year, month));
+        const candidate = new Date(year, month, clamped, hours, minutes, 0, 0);
+        if (candidate > now) return candidate;
+        month++;
+        if (month > 11) {
+            month = 0;
+            year++;
+        }
+    }
+    return nextOccurrence({ hours, minutes }, now);
+}
+
+/**
+ * Advances a recurring reminder's `dueAt` to the next scheduled occurrence strictly after `now`.
+ * Supports "daily", "weekly", "monthly", and "monthly:DD" (preserves day-of-month across short months).
+ */
+export function nextRecurrence(dueAt, recurrence, now = new Date()) {
+    if (!recurrence) return null;
+    const base = new Date(dueAt);
+    const hours = base.getHours();
+    const minutes = base.getMinutes();
+
+    if (recurrence === "daily") {
+        const next = new Date(base);
+        do {
+            next.setDate(next.getDate() + 1);
+        } while (next <= now);
+        return next;
+    }
+
+    if (recurrence === "weekly") {
+        const next = new Date(base);
+        do {
+            next.setDate(next.getDate() + 7);
+        } while (next <= now);
+        return next;
+    }
+
+    const monthlyMatch = /^monthly(?::(\d{1,2}))?$/.exec(recurrence);
+    if (monthlyMatch) {
+        const anchorDay = monthlyMatch[1] ? Number(monthlyMatch[1]) : base.getDate();
+        let year = base.getFullYear();
+        let month = base.getMonth();
+        let next = new Date(base);
+        do {
+            month++;
+            if (month > 11) {
+                month = 0;
+                year++;
+            }
+            const clamped = Math.min(anchorDay, daysInMonth(year, month));
+            next = new Date(year, month, clamped, hours, minutes, 0, 0);
+        } while (next <= now);
+        return next;
+    }
+
+    return null;
+}
+
+/** Human-readable Chinese label for a reminder recurrence rule. */
+export function formatRecurrence(recurrence) {
+    if (!recurrence) return null;
+    if (recurrence === "daily") return "每天";
+    if (recurrence === "weekly") return "每周";
+    const match = /^monthly(?::(\d{1,2}))?$/.exec(recurrence);
+    if (match) return match[1] ? `每月 ${match[1]} 号` : "每月";
+    return recurrence;
+}
+
 /**
  * Platform-independent reminders, stored in the database so they survive restarts.
  * Delivery goes through whichever adapter the reminder was created on.
@@ -36,8 +115,8 @@ export class ReminderService {
         this.logger = logger;
     }
 
-    create({ platform, conversationId, userId, text, dueAt }) {
-        return this.Reminder.create({ platform, conversationId, userId, text, dueAt });
+    create({ platform, conversationId, userId, text, dueAt, recurrence = null }) {
+        return this.Reminder.create({ platform, conversationId, userId, text, dueAt, recurrence });
     }
 
     list(platform, userId) {
@@ -58,12 +137,28 @@ export class ReminderService {
             try {
                 if (!adapter) throw new Error(`No adapter for platform "${reminder.platform}"`);
                 const who = adapter.mention?.(reminder.userId) ?? "";
-                await adapter.send(reminder.conversationId, `${who} ⏰ 提醒：${reminder.text}`.trim());
-                await reminder.destroy();
+                const repeatLabel = formatRecurrence(reminder.recurrence);
+                const suffix = repeatLabel ? `（${repeatLabel}重复）` : "";
+                await adapter.send(reminder.conversationId, `${who} ⏰ 提醒：${reminder.text}${suffix}`.trim());
+                if (reminder.recurrence) {
+                    const nextDue = nextRecurrence(reminder.dueAt, reminder.recurrence, now);
+                    if (nextDue) await reminder.update({ dueAt: nextDue });
+                    else await reminder.destroy();
+                } else {
+                    await reminder.destroy();
+                }
             } catch (error) {
                 this.logger.error(`❌ Reminder ${reminder.id} failed:`, error.message);
-                // Keep it for the next tick unless it has been failing for too long.
-                if (now - reminder.dueAt > GIVE_UP_AFTER_MS) await reminder.destroy();
+                // Keep retrying until overdue by an hour; recurring reminders advance instead of being deleted.
+                if (now - reminder.dueAt > GIVE_UP_AFTER_MS) {
+                    if (reminder.recurrence) {
+                        const nextDue = nextRecurrence(reminder.dueAt, reminder.recurrence, now);
+                        if (nextDue) await reminder.update({ dueAt: nextDue });
+                        else await reminder.destroy();
+                    } else {
+                        await reminder.destroy();
+                    }
+                }
             }
         }
     }
