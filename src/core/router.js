@@ -31,6 +31,7 @@ const ERROR_REPLIES = [
 ];
 
 const IMAGE_FAILED_REPLY = "图片没能下载下来，可以再发一次吗？🥺";
+const IMAGE_TOO_LARGE_REPLY = "附件太大啦（超过大小限制），可以压缩后再发吗？🥺";
 const UNCONFIGURED_TIP = "\n\n_💡 本频道尚未设定我的个性，目前只在 `@我` 时回复；发送 `/personality` 可挑选或定制个性（如需开启免 `@` 旁听，需由管理员再发 `/listen on` 或在 `/admin` 开白）。_";
 
 const AMBIENT_GUIDANCE = [
@@ -139,16 +140,20 @@ export function createRouter({
         if (isDirect) await message.typing?.().catch(() => {});
 
         const images = [];
+        let oversizedCount = 0;
         for (const image of message.images ?? []) {
             try {
                 images.push({ mimeType: image.mimeType, data: await image.load() });
             } catch (error) {
+                if (error?.code === "ATTACHMENT_TOO_LARGE") oversizedCount++;
                 logger.error("❌ Image download failed:", error.message);
             }
         }
 
         if (!text && images.length === 0) {
-            if (isDirect && message.images?.length) await message.reply(IMAGE_FAILED_REPLY);
+            if (isDirect && message.images?.length) {
+                await message.reply(oversizedCount === message.images.length ? IMAGE_TOO_LARGE_REPLY : IMAGE_FAILED_REPLY);
+            }
             return isDirect && Boolean(message.images?.length);
         }
 

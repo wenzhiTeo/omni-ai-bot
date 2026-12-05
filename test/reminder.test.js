@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseClockTime, nextOccurrence, ReminderService } from "../src/services/reminder.js";
+import {
+    parseClockTime,
+    nextOccurrence,
+    nextMonthlyOccurrence,
+    nextRecurrence,
+    formatRecurrence,
+    ReminderService,
+} from "../src/services/reminder.js";
 import { createTestDb, silentLogger } from "./helpers.js";
 
 test("parseClockTime accepts HHMM and HMM", () => {
@@ -71,4 +78,35 @@ test("list and clear only touch the given user on the given platform", async () 
 
     assert.equal(await service.clear("discord", "u1"), 1);
     assert.equal(await Reminder.count(), 2);
+});
+
+test("recurring reminders reschedule cleanly (daily, weekly, monthly clamping without drift)", async () => {
+    const jan31 = new Date(2026, 0, 31, 9, 0, 0);
+    const feb = nextRecurrence(jan31, "monthly:31", jan31);
+    assert.deepEqual(feb, new Date(2026, 1, 28, 9, 0, 0));
+    const mar = nextRecurrence(feb, "monthly:31", feb);
+    assert.deepEqual(mar, new Date(2026, 2, 31, 9, 0, 0), "monthly anchor day must not drift after February");
+    assert.equal(formatRecurrence("monthly:31"), "每月 31 号");
+    assert.deepEqual(nextMonthlyOccurrence({ hours: 10, minutes: 0, day: 15 }, new Date(2026, 0, 15, 11, 0)), new Date(2026, 1, 15, 10, 0));
+
+    const { Reminder } = await createTestDb();
+    const discord = fakeAdapter();
+    const service = new ReminderService({ Reminder, adapters: new Map([["discord", discord]]), logger: silentLogger });
+    const dueAt = new Date(2026, 0, 15, 10, 0, 0);
+    await service.create({
+        platform: "discord",
+        conversationId: "c1",
+        userId: "u1",
+        text: "交水电费",
+        dueAt,
+        recurrence: "monthly:15",
+    });
+
+    await service.checkDue(new Date(2026, 0, 15, 10, 0, 5));
+    assert.equal(discord.sent.length, 1);
+    assert.match(discord.sent[0].text, /交水电费（每月 15 号重复）/);
+
+    const remaining = await service.list("discord", "u1");
+    assert.equal(remaining.length, 1);
+    assert.deepEqual(remaining[0].dueAt, new Date(2026, 1, 15, 10, 0, 0));
 });

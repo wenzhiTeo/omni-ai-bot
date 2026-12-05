@@ -23,8 +23,9 @@ const ChannelPersonality = ChannelPersonalityModel(sequelize);
 /** Safely adds a missing column to an existing SQLite table without touching existing data. */
 async function ensureColumn(table, column, definition) {
     const [columns] = await sequelize.query(`PRAGMA table_info("${table}")`);
-    if (columns.some((col) => col.name === column)) return;
+    if (columns.some((col) => col.name === column)) return false;
     await sequelize.query(`ALTER TABLE "${table}" ADD COLUMN "${column}" ${definition}`);
+    return true;
 }
 
 async function initializeDatabase() {
@@ -36,14 +37,32 @@ async function initializeDatabase() {
     await sequelize.sync();
     // Safe additive migrations for existing database.sqlite files
     await ensureColumn("settings", "ambient_listening_enabled", "TINYINT(1) NOT NULL DEFAULT 1");
+    const addedBillSplit = await ensureColumn("settings", "bill_split", "INTEGER NOT NULL DEFAULT 2");
+    const addedBillRecipient = await ensureColumn("settings", "bill_recipient", "VARCHAR(255)");
+    const addedAlertChannel = await ensureColumn("settings", "alert_channel_id", "VARCHAR(255)");
     await ensureColumn("channel_personalities", "ambient_enabled", "TINYINT(1) NOT NULL DEFAULT 0");
+    await ensureColumn("reminders", "recurrence", "VARCHAR(32)");
     await Prompt.seedDefaults();
-    // First start only: copy the .env model settings into the database, editable in /admin from then on
+    // First start only: copy the .env settings into the database, editable in /admin from then on
     await Setting.seedDefaults({
         model: config.MODEL_NAME,
         maxOutputTokens: config.MAX_OUTPUT_TOKENS,
         historyLimit: config.HISTORY_LIMIT,
+        billSplit: config.BILL_SPLIT,
+        billRecipient: config.BILL_RECIPIENT || null,
+        alertChannelId: config.DISCORD_ALERT_CHANNEL_ID || null,
     });
+    // One-time backfill when upgrading an existing database with newly added settings columns
+    if (addedBillSplit || addedBillRecipient || addedAlertChannel) {
+        const row = await Setting.findByPk(1);
+        if (row) {
+            const patch = {};
+            if (addedBillSplit) patch.bill_split = config.BILL_SPLIT;
+            if (addedBillRecipient && config.BILL_RECIPIENT) patch.bill_recipient = config.BILL_RECIPIENT;
+            if (addedAlertChannel && config.DISCORD_ALERT_CHANNEL_ID) patch.alert_channel_id = config.DISCORD_ALERT_CHANNEL_ID;
+            if (Object.keys(patch).length > 0) await row.update(patch);
+        }
+    }
     console.log("✅ Database ready");
 }
 

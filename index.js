@@ -9,6 +9,8 @@ import { DiscordAdapter } from "./src/adapters/discord/index.js";
 import { WhatsAppAdapter } from "./src/adapters/whatsapp/index.js";
 import { createBillSkill } from "./src/skills/bills/index.js";
 import { createStatusCollector } from "./src/services/status.js";
+import { createWhatsAppAlertMonitor } from "./src/services/alert.js";
+import { createDatabaseSnapshot, runRollingBackup } from "./src/services/backup.js";
 import { setupCronJobs } from "./src/scheduler.js";
 import startServer from "./src/server.js";
 
@@ -26,7 +28,13 @@ try {
 }
 
 // Settings are read on every message, so edits in the admin panel apply immediately
-const getSettings = () => Setting.current();
+let cachedBillRecipient = config.BILL_RECIPIENT || null;
+const getSettings = async () => {
+    const current = await Setting.current();
+    if (current) cachedBillRecipient = current.billRecipient || config.BILL_RECIPIENT || null;
+    return current;
+};
+await getSettings();
 
 const ai = new GeminiService({
     apiKey: config.GEMINI_API_KEY,
@@ -60,6 +68,13 @@ const skills = [
         adapters,
         recipient: config.BILL_RECIPIENT,
         people: config.BILL_SPLIT,
+        getConfig: async () => {
+            const s = await getSettings();
+            return {
+                people: s?.billSplit ?? config.BILL_SPLIT,
+                recipient: s?.billRecipient ?? config.BILL_RECIPIENT,
+            };
+        },
         // Sending to a WhatsApp contact must only be triggered from your own WhatsApp
         platforms: ["whatsapp"],
     }),
@@ -71,6 +86,10 @@ const skills = [
         fallbackToCurrentChannel: true,
         allowedUsers: config.DISCORD_BILL_USER_IDS,
         people: config.BILL_SPLIT,
+        getConfig: async () => {
+            const s = await getSettings();
+            return { people: s?.billSplit ?? config.BILL_SPLIT };
+        },
         platforms: ["discord"],
     }),
 ];
@@ -112,11 +131,25 @@ const services = {
     getStatus,
 };
 
+const whatsappAlertMonitor = createWhatsAppAlertMonitor({
+    getAlertChannelId: async () => (await getSettings())?.alertChannelId || config.DISCORD_ALERT_CHANNEL_ID || null,
+    sendAlert: async (channelId, text) => {
+        const dc = adapters.get("discord");
+        if (!dc?.connected) return;
+        await dc.send(channelId, text);
+    },
+    graceMs: config.WHATSAPP_ALERT_GRACE_MS,
+});
+
 if (config.DISCORD_TOKEN) {
     adapters.set("discord", new DiscordAdapter({ config, services }));
 }
 if (config.WHATSAPP_PHONE) {
-    adapters.set("whatsapp", new WhatsAppAdapter({ config }));
+    adapters.set("whatsapp", new WhatsAppAdapter({
+        config,
+        onStateChange: (info) => whatsappAlertMonitor.handleState(info),
+        getBillRecipient: () => cachedBillRecipient,
+    }));
 }
 if (adapters.size === 0) {
     console.warn("⚠️ No platform configured (set DISCORD_TOKEN and/or WHATSAPP_PHONE). Only the web server will run.");
@@ -126,6 +159,8 @@ const server = startServer({
     models: { Prompt, Message, Reminder, Bill, Setting, ChannelPersonality },
     listModels: () => ai.listModels(),
     whatsapp: adapters.get("whatsapp"),
+    resolveChannelMeta: (channelId) => adapters.get("discord")?.resolveChannelMeta?.(channelId) ?? null,
+    createBackup: (targetPath) => createDatabaseSnapshot(sequelize, targetPath),
     onPauseAmbient,
     onPauseAllAmbient,
     getStatus,
@@ -135,18 +170,30 @@ for (const adapter of adapters.values()) {
     try {
         await adapter.start(router.handle);
     } catch (error) {
+        // Keep failed adapters registered so /status reports the failure and /admin can recover them
         console.error(`❌ Failed to start ${adapter.name} adapter:`, error);
-        adapters.delete(adapter.name);
     }
 }
 
-const scheduler = setupCronJobs(services, { historyRetentionDays: config.HISTORY_RETENTION_DAYS });
+const scheduler = setupCronJobs(
+    {
+        reminderService: services.reminderService,
+        conversationStore: services.conversationStore,
+        runBackup: () => runRollingBackup({
+            sequelize,
+            backupDir: config.BACKUP_DIR,
+            retentionDays: config.BACKUP_RETENTION_DAYS,
+        }),
+    },
+    { historyRetentionDays: config.HISTORY_RETENTION_DAYS },
+);
 
 let shuttingDown = false;
 async function shutdown(signal) {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`🛑 Received ${signal}, shutting down gracefully...`);
+    whatsappAlertMonitor.stop();
     scheduler?.stop?.();
     for (const adapter of adapters.values()) adapter.stop?.();
     await Promise.allSettled([

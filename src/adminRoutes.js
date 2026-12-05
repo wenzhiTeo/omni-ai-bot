@@ -1,6 +1,11 @@
+import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { summarizePromptContent } from "./services/personality.js";
+import { formatBackupDate } from "./services/backup.js";
 
 const ADMIN_PAGE = fileURLToPath(new URL("./web/admin.html", import.meta.url));
 
@@ -27,10 +32,20 @@ const normalizeDiscordChannelKey = (raw) => {
  * @param {{ Setting, ChannelPersonality, Prompt, Message, Reminder, Bill }} deps.models
  * @param {() => Promise<object[]>} [deps.listModels] on-demand Gemini model catalog query
  * @param {object} [deps.whatsapp] WhatsAppAdapter instance for status / quick reconnect / re-pair
+ * @param {(channelId: string) => Promise<{channelName?: string, guildName?: string}|null>} [deps.resolveChannelMeta]
+ * @param {(targetPath: string) => Promise<string>} [deps.createBackup]
  * @param {(channelId: string) => void} [deps.onPauseAmbient]
  * @param {() => void} [deps.onPauseAllAmbient]
  */
-export function adminRoutes({ models, listModels, whatsapp, onPauseAmbient, onPauseAllAmbient }) {
+export function adminRoutes({
+    models,
+    listModels,
+    whatsapp,
+    resolveChannelMeta,
+    createBackup,
+    onPauseAmbient,
+    onPauseAllAmbient,
+}) {
     const { Setting, ChannelPersonality, Prompt, Message, Reminder, Bill } = models;
     const router = express.Router();
 
@@ -78,6 +93,21 @@ export function adminRoutes({ models, listModels, whatsapp, onPauseAmbient, onPa
         res.json(result);
     }));
 
+    // --- Database Backup Download ---
+    api.get("/backup", asyncRoute(async (req, res) => {
+        if (!createBackup) return res.status(501).json({ error: "未配置数据库备份接口" });
+        const filename = `simple-ai-bot-${formatBackupDate(new Date())}.sqlite`;
+        const tmpFile = path.join(tmpdir(), `backup-${randomUUID()}.sqlite`);
+        await createBackup(tmpFile);
+        res.set("Cache-Control", "no-store");
+        res.download(tmpFile, filename, (err) => {
+            void rm(tmpFile, { force: true }).catch(() => {});
+            if (err && !res.headersSent) {
+                res.status(500).json({ error: "备份下载失败" });
+            }
+        });
+    }));
+
     // --- Settings (single row id = 1) ---
     api.get("/settings", asyncRoute(async (req, res) => {
         const row = await Setting.findByPk(1);
@@ -96,6 +126,18 @@ export function adminRoutes({ models, listModels, whatsapp, onPauseAmbient, onPa
         if (req.body.ambient_listening_enabled !== undefined) {
             patch.ambient_listening_enabled = Boolean(req.body.ambient_listening_enabled);
         }
+        if (req.body.bill_split !== undefined) patch.bill_split = Number(req.body.bill_split);
+        if (req.body.bill_recipient !== undefined) {
+            const val = String(req.body.bill_recipient ?? "").trim();
+            patch.bill_recipient = val || null;
+        }
+        if (req.body.alert_channel_id !== undefined) {
+            const raw = String(req.body.alert_channel_id ?? "").trim().replace(/^discord:/i, "");
+            if (raw && !/^\d{5,32}$/.test(raw)) {
+                return res.status(400).json({ error: "告警 Discord 频道 ID 必须为纯数字（或留空关闭）" });
+            }
+            patch.alert_channel_id = raw || null;
+        }
 
         await row.update(patch);
         if (patch.ambient_listening_enabled === false) onPauseAllAmbient?.();
@@ -105,7 +147,16 @@ export function adminRoutes({ models, listModels, whatsapp, onPauseAmbient, onPa
     // --- ChannelPersonalities (per-channel Discord bindings & passive listening whitelist) ---
     api.get("/channels", asyncRoute(async (req, res) => {
         const rows = await ChannelPersonality.findAll({ order: [["updatedAt", "DESC"], ["id", "DESC"]] });
-        res.json(rows);
+        if (!resolveChannelMeta) return res.json(rows);
+
+        const enriched = await Promise.all(rows.map(async (row) => {
+            const plain = row.toJSON();
+            const channelId = channelIdFromKey(plain.conversationKey);
+            if (!channelId) return plain;
+            const meta = await Promise.resolve(resolveChannelMeta(channelId)).catch(() => null);
+            return meta ? { ...plain, channelName: meta.channelName ?? null, guildName: meta.guildName ?? null } : plain;
+        }));
+        res.json(enriched);
     }));
 
     api.post("/channels", asyncRoute(async (req, res) => {

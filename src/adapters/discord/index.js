@@ -3,7 +3,7 @@ import { Client, Events, GatewayIntentBits, Partials } from "discord.js";
 import CommandHandler from "./commandHandler.js";
 import { buildOnboardingPayload, findOnboardingChannel } from "./personalityFlow.js";
 import { splitMessage } from "../../utils/text.js";
-import { downloadBuffer } from "../../utils/download.js";
+import { AttachmentTooLargeError, DEFAULT_MAX_BYTES, downloadBuffer } from "../../utils/download.js";
 import { BILL_KEYWORDS } from "../../skills/bills/calc.js";
 
 const SUPPORTED_ATTACHMENT = /^(image\/(jpe?g|png|gif|webp)|application\/pdf)/i;
@@ -63,6 +63,7 @@ export class DiscordAdapter {
         this.config = config;
         this.services = services;
         this.pendingBatches = new Map();
+        this.lastError = null;
         this.client = new Client({
             intents: [
                 GatewayIntentBits.Guilds,
@@ -78,6 +79,27 @@ export class DiscordAdapter {
     /** True while logged in to Discord (shown on the /status page). */
     get connected() {
         return this.client.isReady();
+    }
+
+    /** Short non-sensitive reason shown on /status when Discord failed to start or is offline. */
+    getStatusSummary() {
+        return this.connected ? null : (this.lastError ?? null);
+    }
+
+    /** Resolves human-readable Discord channel & guild names for the /admin channels panel. */
+    async resolveChannelMeta(channelId) {
+        if (!channelId || !this.connected) return null;
+        try {
+            const channel = this.client.channels?.cache?.get?.(channelId)
+                ?? await this.client.channels?.fetch?.(channelId).catch(() => null);
+            if (!channel) return null;
+            return {
+                channelName: channel.name ?? null,
+                guildName: channel.guild?.name ?? null,
+            };
+        } catch {
+            return null;
+        }
     }
 
     isAmbientChannel(channelId) {
@@ -128,8 +150,14 @@ export class DiscordAdapter {
     /** Resolves once the bot is logged in and ready. */
     async start(onMessage) {
         const ready = once(this.client, Events.ClientReady);
-        await this.client.login(this.config.DISCORD_TOKEN);
-        await ready;
+        try {
+            await this.client.login(this.config.DISCORD_TOKEN);
+            await ready;
+            this.lastError = null;
+        } catch (error) {
+            this.lastError = error?.message ?? String(error);
+            throw error;
+        }
         console.log(`✅ Discord bot ready: ${this.client.user.tag}`);
 
         const commandHandler = new CommandHandler(this.client, this.config.DISCORD_TOKEN);
@@ -214,14 +242,21 @@ export class DiscordAdapter {
             .replaceAll(new RegExp(`<@!?${client.user.id}>`, "g"), "")
             .trim();
 
+        const maxBytes = config.MAX_ATTACHMENT_BYTES ?? DEFAULT_MAX_BYTES;
         const images = [...message.attachments.values()]
             .filter((attachment) => SUPPORTED_ATTACHMENT.test(attachment.contentType ?? ""))
             .map((attachment) => ({
                 mimeType: attachment.contentType.split(";")[0].trim().toLowerCase().replace("image/jpg", "image/jpeg"),
-                load: () => downloadBuffer(attachment.url, {
-                    timeout: config.IMAGE_DOWNLOAD_TIMEOUT,
-                    retries: config.IMAGE_DOWNLOAD_RETRIES,
-                }),
+                load: () => {
+                    if (maxBytes > 0 && Number.isFinite(attachment.size) && attachment.size > maxBytes) {
+                        return Promise.reject(new AttachmentTooLargeError(maxBytes, attachment.size));
+                    }
+                    return downloadBuffer(attachment.url, {
+                        timeout: config.IMAGE_DOWNLOAD_TIMEOUT,
+                        retries: config.IMAGE_DOWNLOAD_RETRIES,
+                        maxBytes,
+                    });
+                },
             }));
 
         if (!text && images.length === 0) return null;

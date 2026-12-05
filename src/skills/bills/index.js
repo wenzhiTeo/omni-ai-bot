@@ -78,10 +78,18 @@ export function createBillSkill({
     allowedUsers = [],
     people,
     platforms,
+    getConfig = null,
     now = () => new Date(),
     logger = console,
 }) {
     const drafts = new Map();
+
+    async function resolveConfig() {
+        const live = (await getConfig?.()) ?? {};
+        const effectivePeople = Math.max(1, Number(live.people) || people || 2);
+        const effectiveRecipient = live.recipient !== undefined ? live.recipient : recipient;
+        return { people: effectivePeople, recipient: effectiveRecipient || null };
+    }
 
     function getDraft(key) {
         const draft = drafts.get(key);
@@ -97,13 +105,13 @@ export function createBillSkill({
         drafts.set(key, draft);
     }
 
-    function preview(draft) {
-        const { text } = formatBill({ ...draft, people });
-        const sendLine = recipient
-            ? `回复「确认」发送给 ${recipient}，「取消」放弃。`
+    function preview(draft, cfg) {
+        const { text } = formatBill({ ...draft, people: cfg.people });
+        const sendLine = cfg.recipient
+            ? `回复「确认」发送给 ${cfg.recipient}，「取消」放弃。`
             : fallbackToCurrentChannel
                 ? "回复「确认」输出最终账单并保存，「取消」放弃。"
-                : "⚠️ 还没有设置收件人（BILL_RECIPIENT），暂时不能发送。";
+                : "⚠️ 还没有设置收件人（可在 /admin → 设置 或 .env BILL_RECIPIENT 填写），暂时不能发送。";
         return [
             "📝 草稿，还没有发送：",
             "",
@@ -118,15 +126,24 @@ export function createBillSkill({
     async function readAttachments(images) {
         const files = [];
         let failedDownloads = 0;
+        let oversizedDownloads = 0;
         for (const image of images) {
             try {
                 files.push({ mimeType: image.mimeType, data: await image.load() });
             } catch (error) {
-                failedDownloads++;
+                if (error?.code === "ATTACHMENT_TOO_LARGE") oversizedDownloads++;
+                else failedDownloads++;
                 logger.error("❌ Bill attachment download failed:", error);
             }
         }
-        if (files.length === 0) throw new Error("All bill attachment downloads failed");
+        if (files.length === 0) {
+            if (oversizedDownloads > 0 && failedDownloads === 0) {
+                const err = new Error("All bill attachments exceeded size limit");
+                err.code = "ATTACHMENT_TOO_LARGE";
+                throw err;
+            }
+            throw new Error("All bill attachment downloads failed");
+        }
 
         const result = await ai.extractJson({ system: EXTRACT_PROMPT, images: files, schema: EXTRACT_SCHEMA });
         const items = (result?.items ?? [])
@@ -135,30 +152,34 @@ export function createBillSkill({
         const period = result?.month >= 1 && result?.month <= 12 && result?.year > 2000
             ? { year: result.year, month: result.month }
             : null;
-        return { items, period, failedDownloads };
+        return { items, period, failedDownloads, oversizedDownloads };
     }
 
     /** Merge attachments into the draft. Returns a note for the user when nothing could be read. */
     async function addAttachments(draft, images, { usePeriod, typing }) {
         await typing?.().catch(() => {});
         try {
-            const { items, period, failedDownloads } = await readAttachments(images);
+            const { items, period, failedDownloads, oversizedDownloads } = await readAttachments(images);
             draft.items = mergeItems(draft.items, items);
             if (usePeriod && period) draft.period = period;
             const notes = [];
+            if (oversizedDownloads > 0) notes.push(`⚠️ 有 ${oversizedDownloads} 份附件超过大小限制已跳过。`);
             if (failedDownloads > 0) notes.push(`⚠️ 有 ${failedDownloads} 份附件下载失败，其余已处理。`);
             if (!items.length) notes.push("⚠️ 图片里没有读到账单金额。");
             return notes.join("\n");
         } catch (error) {
             logger.error("❌ Bill image reading failed:", error);
+            if (error?.code === "ATTACHMENT_TOO_LARGE") {
+                return "⚠️ 附件太大（超过大小限制），请压缩后重发，或直接打字输入金额。";
+            }
             return "⚠️ 图片识别失败，可以重发一次，或者直接打字输入金额。";
         }
     }
 
-    async function confirm(message, key, draft) {
-        const target = recipient || (fallbackToCurrentChannel ? message.conversationId : null);
+    async function confirm(message, key, draft, cfg) {
+        const target = cfg.recipient || (fallbackToCurrentChannel ? message.conversationId : null);
         if (!target) {
-            await message.reply("⚠️ 还没有设置收件人（BILL_RECIPIENT），不能发送。");
+            await message.reply("⚠️ 还没有设置收件人（可在 /admin → 设置 或 .env BILL_RECIPIENT 填写），不能发送。");
             return;
         }
         if (draft.items.length === 0) {
@@ -166,7 +187,7 @@ export function createBillSkill({
             return;
         }
 
-        const { text, totalCents } = formatBill({ ...draft, people });
+        const { text, totalCents } = formatBill({ ...draft, people: cfg.people });
         await adapters.get(message.platform).send(target, text);
         drafts.delete(key);
 
@@ -175,12 +196,12 @@ export function createBillSkill({
             year: draft.period.year,
             month: draft.period.month,
             items: draft.items,
-            people,
+            people: cfg.people,
             totalCents,
             recipient: target,
             text,
         });
-        await message.reply(recipient ? `✅ 已发送给 ${recipient}` : "✅ 账单已确认并保存。");
+        await message.reply(cfg.recipient ? `✅ 已发送给 ${cfg.recipient}` : "✅ 账单已确认并保存。");
     }
 
     return {
@@ -202,6 +223,7 @@ export function createBillSkill({
                 if (message.direct === false && command.items.length === 0 && images.length === 0) {
                     return false;
                 }
+                const cfg = await resolveConfig();
                 const draft = { period: command.period ?? currentPeriod(now()), items: command.items };
                 const notes = [];
                 if (command.leftover) notes.push(`⚠️ 这部分没看懂，已忽略：${command.leftover}`);
@@ -215,7 +237,7 @@ export function createBillSkill({
                     return true;
                 }
                 saveDraft(key, draft);
-                await message.reply([...notes, preview(draft)].join("\n\n"));
+                await message.reply([...notes, preview(draft, cfg)].join("\n\n"));
                 return true;
             }
 
@@ -225,7 +247,7 @@ export function createBillSkill({
 
             const lower = text.toLowerCase();
             if (CONFIRM_WORDS.includes(lower)) {
-                await confirm(message, key, draft);
+                await confirm(message, key, draft, await resolveConfig());
                 return true;
             }
             if (CANCEL_WORDS.includes(lower)) {
@@ -238,7 +260,7 @@ export function createBillSkill({
             if (removal) {
                 draft.items = removeItem(draft.items, removal[1]);
                 saveDraft(key, draft);
-                await message.reply(preview(draft));
+                await message.reply(preview(draft, await resolveConfig()));
                 return true;
             }
 
@@ -251,7 +273,7 @@ export function createBillSkill({
                     if (note) notes.push(note);
                 }
                 saveDraft(key, draft);
-                await message.reply([...notes, preview(draft)].join("\n\n"));
+                await message.reply([...notes, preview(draft, await resolveConfig())].join("\n\n"));
                 return true;
             }
 

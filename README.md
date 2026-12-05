@@ -8,8 +8,8 @@ A Discord bot powered by Google Gemini AI with intelligent conversation, schedul
 - **🎭 Per-Channel Personality & Whitelist Listening**: Passive group listening is default-deny (`@mention` still works everywhere); set a channel persona via `/personality`, then whitelist it via admin `/listen on` or `/admin`
 - **📷 Image & PDF Analysis**: Upload images or PDFs for AI analysis, with burst multi-photo coalescing
 - **💸 Utility Bills (WhatsApp & Discord)**: Split monthly bills from text, photos, or PDFs (WhatsApp sends to `BILL_RECIPIENT`; Discord posts to the current or configured channel)
-- **⏰ Scheduled Reminders**: Set timed messages that auto-send
-- **🛠️ Lightweight Web Admin**: Zero-dependency built-in panel (model settings + on-demand Gemini model fetcher, global & per-channel listening kill-switches, prompts, history, bills)
+- **⏰ One-off & Recurring Reminders**: Schedule one-time, daily, weekly, or monthly (by day-of-month) reminders
+- **🛠️ Lightweight Web Admin**: Zero-dependency built-in panel (model/bill/alert settings, on-demand Gemini model fetcher, WhatsApp quick reconnect & pairing, channel whitelist with resolved Discord names, one-click SQLite backup export)
 
 ## 🚀 Quick Start
 
