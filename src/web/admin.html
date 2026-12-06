@@ -149,6 +149,15 @@
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
   .toolbar select { width: auto; min-width: 240px; }
   .empty { text-align: center; color: var(--muted); padding: 28px 12px; }
+  .tbl-wrap { overflow-x: auto; margin: 0 -4px; }
+  .tbl { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .tbl th, .tbl td { padding: 6px 8px; border-bottom: 1px solid var(--hairline); text-align: left; white-space: nowrap; vertical-align: top; }
+  .tbl th { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .tbl td.num, .tbl th.num { text-align: right; }
+  .tbl td.err { white-space: normal; min-width: 220px; color: var(--critical); font-size: 12px; }
+  .tbl tr:last-child td { border-bottom: none; }
+  .linkish { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+  .linkish:hover { text-decoration: underline; border: none; }
   .pager { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; font-size: 13px; color: var(--ink-2); }
 
   dialog {
@@ -208,6 +217,7 @@ const TABS = [
   { id: "messages", label: "💬 对话历史" },
   { id: "reminders", label: "⏰ 定时提醒" },
   { id: "bills", label: "💸 水电费账单" },
+  { id: "gemini", label: "📈 Gemini 调用" },
 ];
 
 const initialHashTab = window.location.hash.replace(/^#/, "");
@@ -220,6 +230,13 @@ const state = {
   msgOffset: 0,
   msgLimit: 40,
   waPollTimer: null,
+  usageDays: 7,
+  callsOffset: 0,
+  callsLimit: 50,
+  callsFailuresOnly: false,
+  callsKey: "",
+  callsModel: "",
+  callsRequestId: "",
 };
 
 /** Safe DOM builder: strings always become text nodes (XSS-safe). */
@@ -858,6 +875,226 @@ async function renderBills(container) {
   )));
 }
 
+// --- Tab 8: Gemini usage ---
+const OUTCOME_LABELS = {
+  ok: ["成功", "good"],
+  rate_limited: ["限流/过载", "warn"],
+  bad_key: ["Key 不可用", "crit"],
+  model_unavailable: ["模型不可用", "warn"],
+  error: ["请求错误", "crit"],
+};
+const TIER_LABELS = { simple: "普通", hard: "难", extract: "识别" };
+const num = (n) => Number(n || 0).toLocaleString("zh-CN");
+const shortTime = (iso) => iso ? new Date(iso).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" }) : "—";
+
+function sumRows(rows) {
+  const total = { calls: 0, ok: 0, rate_limited: 0, failed: 0, fallback_ok: 0, input_tokens: 0, output_tokens: 0, thinking_tokens: 0, latency_ms: 0 };
+  for (const r of rows) for (const k of Object.keys(total)) total[k] += Number(r[k] || 0);
+  return total;
+}
+
+function groupRows(rows, keyOf) {
+  const groups = new Map();
+  for (const r of rows) {
+    const key = keyOf(r);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  return [...groups.entries()].map(([key, list]) => ({ key, first: list[0], ...sumRows(list) }));
+}
+
+function table(headers, rows) {
+  return h("div", { class: "tbl-wrap" },
+    h("table", { class: "tbl" },
+      h("thead", null, h("tr", null, ...headers.map(([label, cls]) => h("th", { class: cls }, label)))),
+      h("tbody", null, ...rows),
+    ),
+  );
+}
+
+function keyStatusCard(data) {
+  const items = data.keys.map((k) => {
+    let badge;
+    if (k.disabledUntil) badge = h("span", { class: "badge crit" }, `不可用，${shortTime(k.disabledUntil)} 后重试`);
+    else if (k.models.length) badge = h("span", { class: "badge warn" }, `${k.models.length} 个模型暂停中`);
+    else badge = h("span", { class: "badge good" }, "正常");
+    return h("div", { class: "kv-item" },
+      h("div", { class: "row-title", style: "font-size:14px" }, h("span", { class: "mono", style: "color:var(--ink)" }, k.name), badge),
+      ...k.models.map((m) => h("div", { class: "help" }, `${m.model} 暂停到 ${shortTime(m.until)}`)),
+    );
+  });
+  const { simpleModel, hardModel, fallbacks } = data.chain;
+  const chainText = (first) => [first, ...fallbacks.filter((m) => m !== first)].filter(Boolean).join(" → ");
+  return h("div", { class: "card" },
+    h("h2", null, "账号状态（实时，重启后清空）"),
+    h("div", { class: "kv-grid", style: "margin-top:0" }, ...items),
+    h("div", { class: "help", style: "margin-top:10px" }, "每个模型按上面的顺序依次换账号，全部限流后才降级到下一个模型。"),
+    h("div", { class: "mono", style: "margin-top:4px" }, "普通：" + chainText(simpleModel)),
+    h("div", { class: "mono" }, "难：" + chainText(hardModel)),
+  );
+}
+
+function usageSummaryCard(data) {
+  const t = sumRows(data.daily);
+  const avg = t.calls ? Math.round(t.latency_ms / t.calls) : 0;
+  const kv = (label, value, help) => h("div", { class: "kv-item" },
+    h("div", { class: "kv-label" }, label), h("div", { class: "kv-val" }, value), help && h("div", { class: "help" }, help));
+  return h("div", { class: "card" },
+    h("h2", null, data.days === 1 ? "今天" : `最近 ${data.days} 天`),
+    h("div", { class: "kv-grid", style: "margin-top:0" },
+      kv("调用次数", num(t.calls), "每次换账号或换模型都算一次"),
+      kv("成功", num(t.ok), t.calls ? `${Math.round((t.ok / t.calls) * 100)}%` : null),
+      kv("降级后成功", num(t.fallback_ok), "首选账号或模型没成功、靠后面接上的"),
+      kv("限流/过载", num(t.rate_limited)),
+      kv("其他失败", num(t.failed)),
+      kv("Token 输入 / 输出 / 思考", `${num(t.input_tokens)} / ${num(t.output_tokens)} / ${num(t.thinking_tokens)}`),
+      kv("平均耗时", `${num(avg)} ms`),
+    ),
+  );
+}
+
+function usageByModelCard(data) {
+  const groups = groupRows(data.daily, (r) => `${r.model}|${r.key_name}|${r.tier}`).sort((a, b) => b.calls - a.calls);
+  if (!groups.length) return h("div", { class: "card empty" }, "这段时间还没有 Gemini 调用记录。");
+  return h("div", { class: "card" },
+    h("h2", null, "按模型 × 账号"),
+    table(
+      [["模型"], ["账号"], ["档位"], ["调用", "num"], ["成功", "num"], ["降级成功", "num"], ["限流", "num"], ["失败", "num"], ["输入 token", "num"], ["输出 token", "num"], ["思考 token", "num"], ["平均耗时", "num"]],
+      groups.map((g) => h("tr", null,
+        h("td", { class: "mono" }, g.first.model),
+        h("td", { class: "mono" }, g.first.key_name),
+        h("td", null, TIER_LABELS[g.first.tier] ?? g.first.tier),
+        h("td", { class: "num" }, num(g.calls)),
+        h("td", { class: "num" }, num(g.ok)),
+        h("td", { class: "num" }, num(g.fallback_ok)),
+        h("td", { class: "num" }, num(g.rate_limited)),
+        h("td", { class: "num" }, num(g.failed)),
+        h("td", { class: "num" }, num(g.input_tokens)),
+        h("td", { class: "num" }, num(g.output_tokens)),
+        h("td", { class: "num" }, num(g.thinking_tokens)),
+        h("td", { class: "num" }, `${num(g.calls ? Math.round(g.latency_ms / g.calls) : 0)} ms`),
+      )),
+    ),
+  );
+}
+
+function usageByDayCard(data) {
+  if (data.days === 1) return null;
+  const groups = groupRows(data.daily, (r) => r.day).sort((a, b) => b.key.localeCompare(a.key));
+  if (!groups.length) return null;
+  return h("div", { class: "card" },
+    h("h2", null, "按天"),
+    table(
+      [["日期"], ["调用", "num"], ["成功", "num"], ["降级成功", "num"], ["限流", "num"], ["失败", "num"], ["输入 token", "num"], ["输出 token", "num"], ["思考 token", "num"]],
+      groups.map((g) => h("tr", null,
+        h("td", { class: "mono" }, g.key),
+        h("td", { class: "num" }, num(g.calls)),
+        h("td", { class: "num" }, num(g.ok)),
+        h("td", { class: "num" }, num(g.fallback_ok)),
+        h("td", { class: "num" }, num(g.rate_limited)),
+        h("td", { class: "num" }, num(g.failed)),
+        h("td", { class: "num" }, num(g.input_tokens)),
+        h("td", { class: "num" }, num(g.output_tokens)),
+        h("td", { class: "num" }, num(g.thinking_tokens)),
+      )),
+    ),
+  );
+}
+
+async function callsCard(data) {
+  const q = new URLSearchParams({ limit: String(state.callsLimit), offset: String(state.callsOffset) });
+  if (state.callsFailuresOnly) q.set("failuresOnly", "1");
+  if (state.callsKey) q.set("key", state.callsKey);
+  if (state.callsModel) q.set("model", state.callsModel);
+  if (state.callsRequestId) q.set("requestId", state.callsRequestId);
+  const calls = await api("/gemini/calls?" + q.toString());
+
+  const resetPage = () => { state.callsOffset = 0; renderCurrentTab(); };
+  const models = [...new Set(data.daily.map((r) => r.model))].sort();
+  const toolbar = h("div", { class: "toolbar" },
+    toggleSwitch(state.callsFailuresOnly, "只看失败", (v) => { state.callsFailuresOnly = v; resetPage(); }),
+    h("select", { onChange: (e) => { state.callsKey = e.target.value; resetPage(); } },
+      h("option", { value: "", selected: !state.callsKey }, "全部账号"),
+      ...data.keys.map((k) => h("option", { value: k.name, selected: state.callsKey === k.name }, k.name)),
+    ),
+    h("select", { onChange: (e) => { state.callsModel = e.target.value; resetPage(); } },
+      h("option", { value: "", selected: !state.callsModel }, "全部模型"),
+      ...models.map((m) => h("option", { value: m, selected: state.callsModel === m }, m)),
+    ),
+    state.callsRequestId && h("button", { type: "button", class: "sm", onClick: () => { state.callsRequestId = ""; resetPage(); } },
+      `请求 ${state.callsRequestId} ✕`),
+  );
+
+  const rows = calls.rows.map((c) => {
+    const [label, cls] = OUTCOME_LABELS[c.outcome] ?? [c.outcome, ""];
+    const tokens = c.outcome === "ok" ? `${num(c.input_tokens)} / ${num(c.output_tokens)}${c.thinking_tokens ? ` / ${num(c.thinking_tokens)}` : ""}` : "—";
+    return h("tr", null,
+      h("td", { class: "mono" }, clock(c.createdAt)),
+      h("td", null, h("button", { type: "button", class: "linkish mono", title: "只看这次请求的所有尝试",
+        onClick: () => { state.callsRequestId = c.request_id; resetPage(); } }, c.request_id)),
+      h("td", null, `${TIER_LABELS[c.tier] ?? c.tier} · 第 ${c.attempt} 次`),
+      h("td", { class: "mono" }, c.model),
+      h("td", { class: "mono" }, c.key_name),
+      h("td", null, h("span", { class: "badge " + cls }, label), c.status && c.status !== 200 ? h("span", { class: "mono" }, ` ${c.status}`) : null),
+      h("td", { class: "num" }, `${num(c.latency_ms)} ms`),
+      h("td", { class: "num" }, tokens),
+      h("td", { class: "mono" }, c.conversation ?? "—"),
+      h("td", { class: "err" }, c.error ?? ""),
+    );
+  });
+
+  const hasPrev = state.callsOffset > 0;
+  const hasNext = state.callsOffset + calls.rows.length < calls.total;
+  return h("div", { class: "card" },
+    h("h2", null, "调用明细"),
+    toolbar,
+    calls.rows.length
+      ? table([["时间"], ["请求"], ["档位"], ["模型"], ["账号"], ["结果"], ["耗时", "num"], ["Token 入/出/思考", "num"], ["会话"], ["错误"]], rows)
+      : h("div", { class: "empty" }, "没有符合条件的调用记录。"),
+    calls.total > 0 && h("div", { class: "pager" },
+      h("span", null, `第 ${state.callsOffset + 1} - ${state.callsOffset + calls.rows.length} 条，共 ${num(calls.total)} 条`),
+      h("div", { class: "actions", style: "margin:0" },
+        h("button", { type: "button", class: "sm", disabled: !hasPrev, onClick: () => { state.callsOffset = Math.max(0, state.callsOffset - state.callsLimit); renderCurrentTab(); } }, "上一页"),
+        h("button", { type: "button", class: "sm", disabled: !hasNext, onClick: () => { state.callsOffset += state.callsLimit; renderCurrentTab(); } }, "下一页"),
+      ),
+    ),
+  );
+}
+
+function recorderFooter(r) {
+  const parts = [
+    `每 ${Math.round(r.flushIntervalMs / 1000)} 秒批量写入一次`,
+    r.retentionDays ? `明细保留 ${r.retentionDays} 天` : "明细不按天清理",
+    r.maxRows ? `最多 ${num(r.maxRows)} 行（超出删最旧的）` : "明细不限行数",
+    r.dailyRetentionDays ? `每日汇总保留 ${r.dailyRetentionDays} 天` : "每日汇总永久保留",
+    "不保存消息内容",
+  ];
+  return h("div", { class: "help", style: "margin-top:4px" },
+    parts.join(" · "),
+    r.dropped ? h("span", { style: "color:var(--warning)" }, ` · 本次启动后有 ${num(r.dropped)} 条明细因队列已满或写入失败未保存`) : null,
+    r.lastError ? h("span", { style: "color:var(--critical)" }, ` · 最近一次写入失败：${r.lastError.message}`) : null,
+  );
+}
+
+async function renderGemini(container) {
+  const data = await api("/gemini/usage?days=" + state.usageDays);
+  const range = h("div", { class: "toolbar" },
+    h("select", { onChange: (e) => { state.usageDays = Number(e.target.value); renderCurrentTab(); } },
+      ...[[1, "今天"], [7, "最近 7 天"], [30, "最近 30 天"], [90, "最近 90 天"], [365, "最近一年"]].map(([d, label]) =>
+        h("option", { value: d, selected: state.usageDays === d }, label)),
+    ),
+  );
+  container.replaceChildren(
+    keyStatusCard(data),
+    range,
+    usageSummaryCard(data),
+    usageByModelCard(data),
+    usageByDayCard(data) ?? "",
+    await callsCard(data),
+    recorderFooter(data.recorder),
+  );
+}
+
 // --- Tab 3: WhatsApp ---
 function stopWhatsAppPoll() {
   if (state.waPollTimer) {
@@ -1027,6 +1264,7 @@ async function renderCurrentTab() {
     else if (state.tab === "messages") await renderMessages(view);
     else if (state.tab === "reminders") await renderReminders(view);
     else if (state.tab === "bills") await renderBills(view);
+    else if (state.tab === "gemini") await renderGemini(view);
   } catch (err) {
     view.replaceChildren(h("div", { class: "card empty" }, "❌ 加载失败：" + err.message));
   }

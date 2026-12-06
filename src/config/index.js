@@ -7,11 +7,29 @@ const nonNegInt = (value, fallback) => {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 };
 const list = (value) => value?.split(",").map((item) => item.trim()).filter(Boolean) ?? [];
+// "name=key,name=key" or plain "key" -> [{ name, key }]; names only appear in logs
+const parseKeys = (value) => list(value).map((entry, index) => {
+    const at = entry.indexOf("=");
+    return at > 0
+        ? { name: entry.slice(0, at).trim(), key: entry.slice(at + 1).trim() }
+        : { name: `key${index + 1}`, key: entry };
+}).filter(({ key }) => key);
 
 const config = {
     // Gemini
-    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
-    MODEL_NAME: process.env.MODEL_NAME || "gemini-2.5-flash",
+    // One key, or several as "name=key,name=key". For every model the keys are tried
+    // in this order; the next model is used only when all of them are rate-limited.
+    GEMINI_API_KEYS: parseKeys(process.env.GEMINI_API_KEY),
+    // Default (simple) model. Only read on the first start, then edited in /admin.
+    MODEL_NAME: process.env.MODEL_NAME || "gemini-3.5-flash-lite",
+    // First model for hard requests (code, 八字, long or analytical questions)
+    HARD_MODEL_NAME: process.env.HARD_MODEL_NAME || "gemini-4-hydrogen",
+    // minimal | low | medium | high (the hard model defaults to high, which is slow)
+    HARD_THINKING_LEVEL: process.env.HARD_THINKING_LEVEL || "low",
+    // Tried in order after the first model of either tier, when every key is rate-limited
+    MODEL_FALLBACKS: process.env.MODEL_FALLBACKS !== undefined
+        ? list(process.env.MODEL_FALLBACKS)
+        : ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it"],
     MAX_OUTPUT_TOKENS: int(process.env.MAX_OUTPUT_TOKENS, 4096),
     // How many past messages of a conversation are sent to the model
     HISTORY_LIMIT: int(process.env.HISTORY_LIMIT, 20),
@@ -61,6 +79,14 @@ const config = {
     // Set true to protect / and /status with the same guard as /admin (default: public read-only)
     STATUS_REQUIRE_AUTH: process.env.STATUS_REQUIRE_AUTH === "true",
 
+    // Gemini usage log shown in /admin. Per-call rows are kept this many days and
+    // capped at GEMINI_LOG_MAX_ROWS (oldest deleted first); daily totals are tiny and kept longer.
+    GEMINI_LOG_RETENTION_DAYS: nonNegInt(process.env.GEMINI_LOG_RETENTION_DAYS, 14),
+    GEMINI_LOG_MAX_ROWS: nonNegInt(process.env.GEMINI_LOG_MAX_ROWS, 50_000),
+    GEMINI_USAGE_RETENTION_DAYS: nonNegInt(process.env.GEMINI_USAGE_RETENTION_DAYS, 365),
+    // Attempts are written to SQLite in one batch this often (ms)
+    GEMINI_LOG_FLUSH_MS: nonNegInt(process.env.GEMINI_LOG_FLUSH_MS, 30_000),
+
     // Storage & backups
     DATABASE_PATH: process.env.DATABASE_PATH || "database.sqlite",
     BACKUP_DIR: process.env.BACKUP_DIR || "backups",
@@ -76,7 +102,7 @@ const config = {
     ENABLE_DEBUG_LOGS: process.env.ENABLE_DEBUG_LOGS === "true",
 };
 
-if (!config.GEMINI_API_KEY) {
+if (config.GEMINI_API_KEYS.length === 0) {
     console.error("❌ Missing required environment variable: GEMINI_API_KEY");
     process.exit(1);
 }

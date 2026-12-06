@@ -6,6 +6,8 @@ import ReminderModel from "./models/reminder.js";
 import BillModel from "./models/bill.js";
 import SettingModel from "./models/setting.js";
 import ChannelPersonalityModel from "./models/channelPersonality.js";
+import GeminiCallModel from "./models/geminiCall.js";
+import GeminiUsageDailyModel from "./models/geminiUsageDaily.js";
 
 const sequelize = new Sequelize({
     dialect: "sqlite",
@@ -19,6 +21,8 @@ const Reminder = ReminderModel(sequelize);
 const Bill = BillModel(sequelize);
 const Setting = SettingModel(sequelize);
 const ChannelPersonality = ChannelPersonalityModel(sequelize);
+const GeminiCall = GeminiCallModel(sequelize);
+const GeminiUsageDaily = GeminiUsageDailyModel(sequelize);
 
 /** Safely adds a missing column to an existing SQLite table without touching existing data. */
 async function ensureColumn(table, column, definition) {
@@ -66,4 +70,4 @@ async function initializeDatabase() {
     console.log("✅ Database ready");
 }
 
-export { sequelize, Prompt, Message, Reminder, Bill, Setting, ChannelPersonality, initializeDatabase };
+export { sequelize, Prompt, Message, Reminder, Bill, Setting, ChannelPersonality, GeminiCall, GeminiUsageDaily, initializeDatabase };

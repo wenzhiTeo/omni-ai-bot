@@ -12,7 +12,7 @@ export async function pruneHistory(conversationStore, retentionDays, now = new D
 
 /** Register all recurring jobs here. */
 export function setupCronJobs(
-    { reminderService, conversationStore, runBackup },
+    { reminderService, conversationStore, pruneGeminiUsage, runBackup },
     { historyRetentionDays },
 ) {
     const logFailure = (job) => (error) => console.error(`❌ ${job} failed:`, error);
@@ -23,7 +23,10 @@ export function setupCronJobs(
     });
 
     // Clean up old chat history (once at startup, then daily at 03:00)
-    const prune = () => pruneHistory(conversationStore, historyRetentionDays).catch(logFailure("History cleanup"));
+    const prune = () => {
+        pruneHistory(conversationStore, historyRetentionDays).catch(logFailure("History cleanup"));
+        pruneGeminiUsage?.().catch(logFailure("Gemini usage cleanup"));
+    };
     prune();
     const pruneJob = cron.schedule("0 3 * * *", prune);
 

@@ -31,6 +31,12 @@ const normalizeDiscordChannelKey = (raw) => {
  * @param {object} deps
  * @param {{ Setting, ChannelPersonality, Prompt, Message, Reminder, Bill }} deps.models
  * @param {() => Promise<object[]>} [deps.listModels] on-demand Gemini model catalog query
+ * @param {{
+ *   recorder: {flush: () => Promise<void>, stats: () => object},
+ *   queries: {daily: (days: number) => Promise<object[]>, calls: (filters: object) => Promise<{total: number, rows: object[]}>},
+ *   keyStatus: () => object[],
+ *   chain?: {hardModel?: string, fallbacks?: string[]},
+ * }} [deps.geminiUsage] Gemini call log and live key state
  * @param {object} [deps.whatsapp] WhatsAppAdapter instance for status / quick reconnect / re-pair
  * @param {(channelId: string) => Promise<{channelName?: string, guildName?: string}|null>} [deps.resolveChannelMeta]
  * @param {(targetPath: string) => Promise<string>} [deps.createBackup]
@@ -40,6 +46,7 @@ const normalizeDiscordChannelKey = (raw) => {
 export function adminRoutes({
     models,
     listModels,
+    geminiUsage,
     whatsapp,
     resolveChannelMeta,
     createBackup,
@@ -300,6 +307,49 @@ export function adminRoutes({
 
         await row.destroy();
         res.json({ deleted: true });
+    }));
+
+    // --- Gemini usage (live key state + persisted call log) ---
+    const requireUsage = (res) => {
+        if (geminiUsage) return true;
+        res.status(501).json({ error: "未配置 Gemini 调用记录" });
+        return false;
+    };
+    const queryText = (value, max = 64) => (typeof value === "string" ? value.trim().slice(0, max) : "");
+
+    api.get("/gemini/usage", asyncRoute(async (req, res) => {
+        if (!requireUsage(res)) return;
+        const days = Math.min(365, Math.max(1, Number(req.query.days) || 7));
+        // Write queued attempts first so the page shows calls from the last few seconds too
+        await geminiUsage.recorder.flush();
+        const [daily, settings] = await Promise.all([geminiUsage.queries.daily(days), Setting.current()]);
+        res.json({
+            days,
+            daily,
+            keys: geminiUsage.keyStatus(),
+            recorder: geminiUsage.recorder.stats(),
+            chain: {
+                simpleModel: settings?.model ?? null,
+                hardModel: geminiUsage.chain?.hardModel ?? null,
+                fallbacks: geminiUsage.chain?.fallbacks ?? [],
+            },
+        });
+    }));
+
+    api.get("/gemini/calls", asyncRoute(async (req, res) => {
+        if (!requireUsage(res)) return;
+        await geminiUsage.recorder.flush();
+        const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+        const offset = Math.max(0, Number(req.query.offset) || 0);
+        const result = await geminiUsage.queries.calls({
+            limit,
+            offset,
+            failuresOnly: req.query.failuresOnly === "1" || req.query.failuresOnly === "true",
+            model: queryText(req.query.model),
+            keyName: queryText(req.query.key),
+            requestId: queryText(req.query.requestId, 16),
+        });
+        res.json({ limit, offset, ...result });
     }));
 
     // --- Messages ---
