@@ -270,15 +270,63 @@ test("repair wipes auth dir, generates formatted pairing code, and clears it onc
         assert.deepEqual(await readdir(dir), [], "stale auth files must be wiped before re-pairing");
         assert.match(a.getStatusSummary(), /配对码/);
 
-        // Once paired & opened, pairingCode clears and status summary becomes null
+        // Once paired & opened, pairingCode clears, status summary becomes null, and a one-time welcome guide is sent
+        const sentMessages = [];
+        mock.sockets[0].sendMessage = async (jid, content) => { sentMessages.push({ jid, content }); };
         mock.sockets[0].ev.emit("connection.update", { connection: "open" });
         await new Promise((resolve) => setTimeout(resolve, 10));
         assert.equal(a.connected, true);
         assert.equal(a.state, "connected");
         assert.equal(a.pairingCode, null);
         assert.equal(a.getStatusSummary(), null);
+        assert.equal(sentMessages.length, 1, "fresh pairing sends one-time welcome guide to self-chat");
+        assert.equal(sentMessages[0].jid, "60123456789@s.whatsapp.net");
+        assert.match(sentMessages[0].content.text, /^🤖 🎉 WhatsApp 已成功关联/);
+
+        // Subsequent reconnect open does NOT resend the welcome guide
+        mock.sockets[0].ev.emit("connection.update", { connection: "open" });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(sentMessages.length, 1);
         a.stop();
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
+});
+
+test("WhatsApp multi-photo burst coalescing and self-chat BOT_PREFIX on send()", async () => {
+    const a = new WhatsAppAdapter({
+        config: { WHATSAPP_AUTH_DIR: "unused", WHATSAPP_PHONE: "60123456789", WHATSAPP_DEBOUNCE_MS: 25 },
+    });
+    a.sock = { user: me };
+    a.connected = true;
+
+    const delivered = [];
+    a.onMessage = (msg) => { delivered.push(msg); };
+
+    // Plain text command dispatches immediately (0ms wait)
+    a.dispatch(a.normalize(own({ conversation: "帮助" })));
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0].text, "帮助");
+
+    // Multi-photo bill upload coalesces into a single turn
+    a.dispatch(a.normalize(own({ imageMessage: { mimetype: "image/jpeg", caption: "水电费" } })));
+    a.dispatch(a.normalize(own({ imageMessage: { mimetype: "image/png" } })));
+    a.dispatch(a.normalize(own({ documentMessage: { mimetype: "application/pdf" } })));
+    assert.equal(delivered.length, 1, "photos wait for burst window");
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(delivered.length, 2);
+    assert.equal(delivered[1].text, "水电费");
+    assert.deepEqual(delivered[1].images.map((i) => i.mimeType), ["image/jpeg", "image/png", "application/pdf"]);
+
+    // send() prefixes BOT_PREFIX for self-chat reminders, but NOT for external recipients
+    const sent = [];
+    a.sock.sendMessage = async (jid, content) => { sent.push({ jid, content }); };
+    await a.send("60123456789@s.whatsapp.net", "⏰ 提醒：算水电费");
+    await a.send("60111111111", "水电费账单正文");
+    assert.deepEqual(sent, [
+        { jid: "60123456789@s.whatsapp.net", content: { text: "🤖 ⏰ 提醒：算水电费" } },
+        { jid: "60111111111@s.whatsapp.net", content: { text: "水电费账单正文" } },
+    ]);
+    a.stop();
 });

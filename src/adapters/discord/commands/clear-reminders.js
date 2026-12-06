@@ -1,18 +1,21 @@
-// src/adapters/discord/commands/clear-reminders.js
-import { SlashCommandBuilder } from 'discord.js';
+import { SlashCommandBuilder } from "discord.js";
 
 export const clearRemindersCommand = {
     data: new SlashCommandBuilder()
-        .setName('clear-reminders')
-        .setDescription('Clear all your active reminders'),
+        .setName("clear-reminders")
+        .setDescription("Clear all your active reminders")
+        .setDescriptionLocalizations({
+            "zh-CN": "清空你所有的待发送提醒",
+            "zh-TW": "清空你所有的待發送提醒",
+        }),
 
     async execute(interaction, services) {
-        const cleared = await services.reminderService.clear('discord', interaction.user.id);
+        const cleared = await services.reminderService.clear("discord", interaction.user.id);
 
         await interaction.reply({
             content: cleared === 0
-                ? '📭 You have no active reminders to clear.'
-                : `🗑️ Successfully cleared ${cleared} reminder(s).`,
+                ? "📭 你目前没有需要清空的提醒。"
+                : `🗑️ 已清空 ${cleared} 个提醒。`,
         });
-    }
+    },
 };

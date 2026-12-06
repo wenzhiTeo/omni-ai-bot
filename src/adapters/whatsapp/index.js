@@ -14,9 +14,25 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys";
 import pino from "pino";
 import { AttachmentTooLargeError, DEFAULT_MAX_BYTES } from "../../utils/download.js";
+import { BILL_KEYWORDS } from "../../skills/bills/calc.js";
+import { WHATSAPP_WELCOME_TEXT } from "../../skills/whatsappCommands/index.js";
 
 /** Every message the bot writes into your own chat starts with this, so it never answers itself. */
 export const BOT_PREFIX = "🤖 ";
+
+const startsWithBillKeyword = (text) => BILL_KEYWORDS.some((keyword) => text.trim().startsWith(keyword));
+
+/** Merges rapid multi-photo self-chat bursts into a single IncomingMessage. */
+export function mergeWhatsAppBatch(items) {
+    if (items.length === 1) return items[0];
+    const last = items.at(-1);
+    const lines = items.map((item) => item.text?.trim() ?? "").filter(Boolean);
+    return {
+        ...last,
+        text: lines.join("\n"),
+        images: items.flatMap((item) => item.images ?? []),
+    };
+}
 
 const SUPPORTED_ATTACHMENT = /^(image\/(jpeg|png|webp)|application\/pdf)/;
 const MAX_RECONNECT_DELAY_MS = 60_000;
@@ -212,9 +228,11 @@ export class WhatsAppAdapter {
         this.reconnectTimer = null;
         this.connectWatchdog = null;
         this.pairingRequested = false;
+        this.justPaired = false;
         this.pairingCode = null;
         this.pairingWaiter = null;
         this.repairInProgress = false;
+        this.pendingBatches = new Map();
         this.reconnectAttempts = 0;
         this.consecutiveConflicts = 0;
         this.connectionSeq = 0;
@@ -271,6 +289,10 @@ export class WhatsAppAdapter {
             clearTimeout(this.connectWatchdog);
             this.connectWatchdog = null;
         }
+        for (const batch of this.pendingBatches.values()) {
+            if (batch.timer) clearTimeout(batch.timer);
+        }
+        this.pendingBatches.clear();
     }
 
     cleanupSocket(sock) {
@@ -425,9 +447,40 @@ export class WhatsAppAdapter {
             if (type !== "notify") return;
             for (const raw of messages) {
                 const incoming = this.normalize(raw);
-                if (incoming) this.onMessage?.(incoming);
+                if (incoming) this.dispatch(incoming);
             }
         });
+    }
+
+    /**
+     * Delivers self-chat messages to `this.onMessage`, coalescing multi-photo bursts
+     * (e.g. selecting 3 bill photos from the gallery) within `WHATSAPP_DEBOUNCE_MS`.
+     */
+    dispatch(incoming) {
+        if (!this.onMessage) return;
+        const debounceMs = this.config.WHATSAPP_DEBOUNCE_MS ?? 0;
+        const chatId = incoming.conversationId;
+        const existing = this.pendingBatches.get(chatId);
+        const shouldDebounce = debounceMs > 0 && (
+            Boolean(existing) ||
+            (incoming.images?.length ?? 0) > 0 ||
+            startsWithBillKeyword(incoming.text ?? "")
+        );
+
+        if (!shouldDebounce) {
+            this.onMessage(incoming);
+            return;
+        }
+
+        const batch = existing ?? { items: [], timer: null };
+        batch.items.push(incoming);
+        if (batch.timer) clearTimeout(batch.timer);
+        batch.timer = setTimeout(() => {
+            this.pendingBatches.delete(chatId);
+            this.onMessage?.(mergeWhatsAppBatch(batch.items));
+        }, debounceMs);
+        batch.timer.unref?.();
+        this.pendingBatches.set(chatId, batch);
     }
 
     async onConnectionUpdate(sock, { connection, lastDisconnect, qr }) {
@@ -436,6 +489,7 @@ export class WhatsAppAdapter {
         // Not linked yet: the socket is ready to pair as soon as it offers a QR code
         if (qr && !sock.authState?.creds?.registered && !this.pairingRequested) {
             this.pairingRequested = true;
+            this.justPaired = true;
             this.state = "pairing";
             if (this.connectWatchdog) {
                 clearTimeout(this.connectWatchdog);
@@ -457,6 +511,17 @@ export class WhatsAppAdapter {
             this.settlePairingWaiter(null, null);
             this.logger.log(`✅ WhatsApp connected as ${sock.user?.id}`);
             this.notifyStateChange();
+
+            // Send a one-time usage guide right after a fresh device link completes
+            if (this.justPaired) {
+                this.justPaired = false;
+                if (sock.user?.id && typeof sock.sendMessage === "function") {
+                    const selfJid = toJid(sock.user.id.split(":")[0]);
+                    sock.sendMessage(selfJid, { text: BOT_PREFIX + WHATSAPP_WELCOME_TEXT }).catch((error) => {
+                        this.logger.warn("⚠️ Failed to send WhatsApp welcome guide:", error?.message ?? error);
+                    });
+                }
+            }
             return;
         }
 
@@ -485,6 +550,7 @@ export class WhatsAppAdapter {
 
             if (detail.terminal) {
                 this.state = "logged_out";
+                this.justPaired = false;
                 this.pairingCode = null;
                 this.settlePairingWaiter(new Error(detail.label));
                 this.logger.error(`❌ WhatsApp disconnected (${status}): ${detail.label}`);
@@ -718,7 +784,10 @@ export class WhatsAppAdapter {
 
     /** Send to anyone: a phone number with country code ("60123456789") or a full JID. */
     async send(conversationId, text) {
-        return this.sendText(toJid(conversationId), text);
+        const jid = toJid(conversationId);
+        const isSelf = isOwnSelfChatMessage({ fromMe: true, remoteJid: jid }, this.sock?.user);
+        const content = isSelf && !String(text).startsWith(BOT_PREFIX.trim()) ? BOT_PREFIX + text : text;
+        return this.sendText(jid, content);
     }
 
     mention() {

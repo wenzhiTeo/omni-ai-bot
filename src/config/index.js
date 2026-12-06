@@ -39,6 +39,8 @@ const config = {
     WHATSAPP_PHONE: process.env.WHATSAPP_PHONE,
     // Login session. Anyone with these files can use your WhatsApp: keep it private.
     WHATSAPP_AUTH_DIR: process.env.WHATSAPP_AUTH_DIR || "whatsapp-auth",
+    // Merge multi-photo gallery bursts sent within this window (ms)
+    WHATSAPP_DEBOUNCE_MS: nonNegInt(process.env.WHATSAPP_DEBOUNCE_MS, 2500),
 
     // Utility bills
     // WhatsApp: who receives confirmed bills (phone number with country code, e.g. 60123456789)

@@ -58,7 +58,7 @@ export const remindCommand = {
 
         if (!time) {
             await interaction.reply({
-                content: "⚠️ Invalid time. Please use HHMM format, hours 0-23 and minutes 0-59 (e.g., 1430 for 2:30 PM)",
+                content: "⚠️ 时间格式无效，请使用 HHMM 格式（小时 0-23、分钟 0-59，例如 `1430` 表示 14:30）。",
             });
             return;
         }
@@ -86,9 +86,9 @@ export const remindCommand = {
         // <t:…> is rendered by Discord in each viewer's own timezone
         const unix = Math.floor(dueAt.getTime() / 1000);
         const repeatLabel = formatRecurrence(recurrence);
-        const repeatLine = repeatLabel ? `\n🔁 Repeat: ${repeatLabel}` : "";
+        const repeatLine = repeatLabel ? `\n🔁 重复周期：${repeatLabel}` : "";
         await interaction.reply({
-            content: `⏰ Reminder set for <t:${unix}:f> (<t:${unix}:R>)${repeatLine}\n📝 Message: "${text}"`,
+            content: `⏰ 已设置提醒：<t:${unix}:f> (<t:${unix}:R>)${repeatLine}\n📝 内容：「${text}」`,
         });
     },
 };
