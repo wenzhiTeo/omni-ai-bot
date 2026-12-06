@@ -1,6 +1,7 @@
 import config from "./src/config/index.js";
-import { sequelize, Prompt, Message, Reminder, Bill, Setting, ChannelPersonality, initializeDatabase } from "./database/index.js";
+import { sequelize, Prompt, Message, Reminder, Bill, Setting, ChannelPersonality, GeminiCall, GeminiUsageDaily, initializeDatabase } from "./database/index.js";
 import { GeminiService } from "./src/services/gemini.js";
+import { createGeminiUsageRecorder, createGeminiUsageQueries } from "./src/services/geminiUsage.js";
 import { ReminderService } from "./src/services/reminder.js";
 import { createPersonalityService } from "./src/services/personality.js";
 import { createConversationStore } from "./src/core/conversationStore.js";
@@ -37,9 +38,24 @@ const getSettings = async () => {
 };
 await getSettings();
 
+const geminiUsage = createGeminiUsageRecorder({
+    sequelize,
+    GeminiCall,
+    GeminiUsageDaily,
+    retentionDays: config.GEMINI_LOG_RETENTION_DAYS,
+    maxRows: config.GEMINI_LOG_MAX_ROWS,
+    dailyRetentionDays: config.GEMINI_USAGE_RETENTION_DAYS,
+    flushIntervalMs: config.GEMINI_LOG_FLUSH_MS,
+});
+geminiUsage.start();
+
 const ai = new GeminiService({
-    apiKey: config.GEMINI_API_KEY,
+    apiKeys: config.GEMINI_API_KEYS,
     model: config.MODEL_NAME,
+    hardModel: config.HARD_MODEL_NAME,
+    hardThinkingLevel: config.HARD_THINKING_LEVEL,
+    fallbackModels: config.MODEL_FALLBACKS,
+    onAttempt: geminiUsage.record,
     maxOutputTokens: config.MAX_OUTPUT_TOKENS,
     getSettings,
 });
@@ -169,6 +185,12 @@ if (adapters.size === 0) {
 const server = startServer({
     models: { Prompt, Message, Reminder, Bill, Setting, ChannelPersonality },
     listModels: () => ai.listModels(),
+    geminiUsage: {
+        recorder: geminiUsage,
+        queries: createGeminiUsageQueries({ GeminiCall, GeminiUsageDaily }),
+        keyStatus: () => ai.keyStatus(),
+        chain: { hardModel: config.HARD_MODEL_NAME, fallbacks: config.MODEL_FALLBACKS },
+    },
     whatsapp: adapters.get("whatsapp"),
     resolveChannelMeta: (channelId) => adapters.get("discord")?.resolveChannelMeta?.(channelId) ?? null,
     createBackup: (targetPath) => createDatabaseSnapshot(sequelize, targetPath),
@@ -190,6 +212,7 @@ const scheduler = setupCronJobs(
     {
         reminderService: services.reminderService,
         conversationStore: services.conversationStore,
+        pruneGeminiUsage: () => geminiUsage.prune(),
         runBackup: () => runRollingBackup({
             sequelize,
             backupDir: config.BACKUP_DIR,
@@ -207,6 +230,7 @@ async function shutdown(signal) {
     whatsappAlertMonitor.stop();
     scheduler?.stop?.();
     for (const adapter of adapters.values()) adapter.stop?.();
+    await geminiUsage.stop().catch(() => {});
     await Promise.allSettled([
         new Promise((resolve) => server.close(resolve)),
         sequelize.close(),

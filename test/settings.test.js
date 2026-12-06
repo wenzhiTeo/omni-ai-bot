@@ -39,9 +39,9 @@ test("invalid values are rejected", async () => {
 });
 
 function fakeGemini(getSettings) {
-    const service = new GeminiService({ apiKey: "x", model: "env-model", maxOutputTokens: 100, getSettings });
     const requests = [];
-    service.client = { models: { generateContent: async (req) => { requests.push(req); return { text: "{}" }; } } };
+    const client = { models: { generateContent: async (req) => { requests.push(req); return { text: "{}" }; } } };
+    const service = new GeminiService({ apiKey: "x", model: "env-model", maxOutputTokens: 100, getSettings, createClient: () => client });
     return { service, requests };
 }
 
@@ -73,7 +73,6 @@ test("GeminiService falls back to constructor values without settings", async ()
 });
 
 test("GeminiService.listModels filters to chat-capable models, strips models/ prefix, and sorts Gemini first", async () => {
-    const service = new GeminiService({ apiKey: "x", model: "env-model", maxOutputTokens: 100 });
     const raw = [
         { name: "models/gemma-4-31b-it", displayName: "Gemma 4", supportedActions: ["generateContent"], outputTokenLimit: 32768 },
         { name: "models/gemini-2.5-pro", displayName: "Gemini 2.5 Pro", supportedActions: ["generateContent"], outputTokenLimit: 65536 },
@@ -81,7 +80,7 @@ test("GeminiService.listModels filters to chat-capable models, strips models/ pr
         { name: "models/gemini-2.5-flash-preview-tts", displayName: "TTS", supportedActions: ["generateContent"] },
         { name: "models/text-embedding-004", displayName: "Embed", supportedActions: ["embedContent"] },
     ];
-    service.client = {
+    const client = {
         models: {
             async list() {
                 return {
@@ -92,6 +91,7 @@ test("GeminiService.listModels filters to chat-capable models, strips models/ pr
             },
         },
     };
+    const service = new GeminiService({ apiKey: "x", model: "env-model", maxOutputTokens: 100, createClient: () => client });
 
     const models = await service.listModels();
     assert.deepEqual(models.map((m) => m.id), ["gemini-2.5-flash", "gemini-2.5-pro", "gemma-4-31b-it"]);

@@ -112,6 +112,7 @@ export function statusRoutes({ getStatus, guard }) {
  * @param {{path: string, router: express.Router}[]} [options.routes] extra routers, e.g. platform webhooks
  * @param {{ Setting, ChannelPersonality, Prompt, Message, Reminder, Bill }} [options.models]
  * @param {() => Promise<object[]>} [options.listModels]
+ * @param {object} [options.geminiUsage] see adminRoutes
  * @param {object} [options.whatsapp] WhatsAppAdapter instance for quick reconnect / re-pair in /admin
  * @param {(channelId: string) => Promise<{channelName?: string, guildName?: string}|null>} [options.resolveChannelMeta]
  * @param {(targetPath: string) => Promise<string>} [options.createBackup]
@@ -124,6 +125,7 @@ export default function startServer({
     routes = [],
     models,
     listModels,
+    geminiUsage,
     whatsapp,
     resolveChannelMeta,
     createBackup,
@@ -148,6 +150,7 @@ export default function startServer({
         app.use("/admin", guard, adminRoutes({
             models,
             listModels,
+            geminiUsage,
             whatsapp,
             resolveChannelMeta,
             createBackup,

@@ -1,3 +1,5 @@
+import { isHardRequest } from "../services/difficulty.js";
+
 /**
  * Platform-independent message handling.
  *
@@ -172,7 +174,9 @@ export function createRouter({
             : [baseSystem, AMBIENT_GUIDANCE].filter(Boolean).join("\n\n");
         const history = await store.history(key, settings?.historyLimit);
 
-        const answer = (await ai.generate({ system, history, text: promptText, images })).trim();
+        // Unsolicited group chatter always stays on the cheap model
+        const tier = isDirect && isHardRequest(text) ? "hard" : "simple";
+        const answer = (await ai.generate({ system, history, text: promptText, images, tier, conversation: key })).trim();
         if (!answer) throw new Error("Model returned an empty response");
 
         if (!isDirect && isSkipReply(answer)) {

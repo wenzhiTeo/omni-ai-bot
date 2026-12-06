@@ -5,6 +5,8 @@ import BillModel from "../database/models/bill.js";
 import SettingModel from "../database/models/setting.js";
 import PromptModel from "../database/models/prompt.js";
 import ChannelPersonalityModel from "../database/models/channelPersonality.js";
+import GeminiCallModel from "../database/models/geminiCall.js";
+import GeminiUsageDailyModel from "../database/models/geminiUsageDaily.js";
 
 /** Fresh in-memory database with the real models. */
 export async function createTestDb() {
@@ -15,8 +17,10 @@ export async function createTestDb() {
     const Setting = SettingModel(sequelize);
     const Prompt = PromptModel(sequelize);
     const ChannelPersonality = ChannelPersonalityModel(sequelize);
+    const GeminiCall = GeminiCallModel(sequelize);
+    const GeminiUsageDaily = GeminiUsageDailyModel(sequelize);
     await sequelize.sync();
-    return { sequelize, Message, Reminder, Bill, Setting, Prompt, ChannelPersonality };
+    return { sequelize, Message, Reminder, Bill, Setting, Prompt, ChannelPersonality, GeminiCall, GeminiUsageDaily };
 }
 
 export const silentLogger = { error() {}, warn() {}, log() {} };
