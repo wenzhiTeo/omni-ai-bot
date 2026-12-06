@@ -8,6 +8,7 @@ import { createRouter } from "./src/core/router.js";
 import { DiscordAdapter } from "./src/adapters/discord/index.js";
 import { WhatsAppAdapter } from "./src/adapters/whatsapp/index.js";
 import { createBillSkill } from "./src/skills/bills/index.js";
+import { createWhatsAppCommandSkill } from "./src/skills/whatsappCommands/index.js";
 import { createStatusCollector } from "./src/services/status.js";
 import { createWhatsAppAlertMonitor } from "./src/services/alert.js";
 import { createDatabaseSnapshot, runRollingBackup } from "./src/services/backup.js";
@@ -60,8 +61,25 @@ const store = createConversationStore(Message, { limit: config.HISTORY_LIMIT });
 
 // Platform adapters, keyed by name. Filled in below.
 const adapters = new Map();
+const reminderService = new ReminderService({ Reminder, adapters });
+let router;
+
+// Shared by the /status web page, Discord /status, and WhatsApp "状态"
+const getStatus = createStatusCollector({
+    adapters,
+    router: { stats: () => router ? router.stats() : { handled: 0, failed: 0, lastError: null } },
+    models: { Message, Reminder, Prompt, Setting },
+    databasePath: config.DATABASE_PATH,
+});
 
 const skills = [
+    createWhatsAppCommandSkill({
+        reminderService,
+        conversationStore: store,
+        getStatus,
+        Bill,
+        platforms: ["whatsapp"],
+    }),
     createBillSkill({
         ai,
         Bill,
@@ -93,7 +111,7 @@ const skills = [
         platforms: ["discord"],
     }),
 ];
-const router = createRouter({
+router = createRouter({
     ai,
     store,
     getSystemPrompt,
@@ -106,13 +124,6 @@ const router = createRouter({
         cooldownMs: config.DISCORD_AMBIENT_COOLDOWN_MS,
     },
 });
-// Shared by the /status web page and the Discord /status command
-const getStatus = createStatusCollector({
-    adapters,
-    router,
-    models: { Message, Reminder, Prompt, Setting },
-    databasePath: config.DATABASE_PATH,
-});
 const onPauseAmbient = (channelId) => {
     adapters.get("discord")?.cancelPending(channelId);
     router.clearAmbientBuffer(`discord:${channelId}`);
@@ -124,7 +135,7 @@ const onPauseAllAmbient = () => {
 
 const services = {
     ai,
-    reminderService: new ReminderService({ Reminder, adapters }),
+    reminderService,
     conversationStore: store,
     personalityService,
     onPauseAmbient,

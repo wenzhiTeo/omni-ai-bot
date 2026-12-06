@@ -113,8 +113,15 @@ Wi-Fi = 100.00 / 2 = 50.00
 ```
 
 While the draft is open: `电 25.60` changes a line, `删 电` removes one, more photos add
-lines, `确认` sends it to `BILL_RECIPIENT`, `取消` drops it. Drafts expire after 6 hours.
+lines (multi-photo bursts are automatically merged), `确认` sends it to `BILL_RECIPIENT`, `取消` drops it. Drafts expire after 6 hours.
 Anything else is normal AI chat. Sent bills are stored in the `bills` table.
+
+#### 💡 WhatsApp Quick Commands (in "Message yourself")
+- `帮助` / `菜单` / `help` / `/help` / `?`: Show the full feature & command cheatsheet (also sent automatically once after linking a new device)
+- `状态` / `/status`: Check platform connections, model, and server health
+- `重置` / `清空记忆` / `/reset`: Clear conversation memory
+- `提醒 1430 拿快递` / `提醒 每月5号 2000 算水电费`: Set one-off or recurring (`每天`/`每周`/`每月N号`) reminders (`提醒列表`, `清空提醒`)
+- `最近账单` / `/bills`: View the 3 most recent confirmed bills
 
 > Uses [Baileys](https://github.com/WhiskeySockets/Baileys), an unofficial WhatsApp Web
 > client. This is against WhatsApp's terms and the number could be banned; keep usage
