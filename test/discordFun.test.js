@@ -13,8 +13,10 @@ import { roastCommand } from "../src/adapters/discord/commands/roast.js";
 import { billCommand } from "../src/adapters/discord/commands/bill.js";
 import { commands, commandMap } from "../src/adapters/discord/commands/index.js";
 import CommandHandler from "../src/adapters/discord/commandHandler.js";
-import { billRoutes } from "../src/server.js";
 import { createTestDb, silentLogger } from "./helpers.js";
+
+process.env.GEMINI_API_KEY ||= "test-key";
+const { billRoutes } = await import("../src/server.js");
 
 test("parseModelDirectives extracts [SKIP] and [REACT:emoji] cleanly", () => {
     assert.deepEqual(parseModelDirectives("[SKIP]"), { skip: true, reactions: [], text: "" });
