@@ -1,201 +1,107 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createBillSkill } from "../src/skills/bills/index.js";
-import { createTestDb, silentLogger } from "./helpers.js";
 
-async function setup({ recipient = "60111111111", extracted, now = new Date(2026, 8, 20) } = {}) {
-    const { Bill } = await createTestDb();
-    const sent = [];
-    const adapters = new Map([["whatsapp", { send: async (to, text) => { sent.push({ to, text }); } }]]);
-    const ai = {
-        extractCalls: 0,
-        async extractJson() {
-            this.extractCalls++;
-            if (extracted instanceof Error) throw extracted;
-            return extracted;
-        },
-    };
-    let clock = now;
+function setup({
+    people = 2,
+    defaultItemsText = "",
+    allowImplicit = false,
+    platforms = ["whatsapp"],
+    allowedUsers = [],
+    now = new Date(2026, 8, 20),
+} = {}) {
     const skill = createBillSkill({
-        ai, Bill, adapters, recipient, people: 2, platforms: ["whatsapp"],
-        now: () => clock, logger: silentLogger,
+        people,
+        defaultItemsText,
+        allowImplicit,
+        platforms,
+        allowedUsers,
+        now: () => now,
     });
 
     const replies = [];
     const say = (text, extra = {}) => skill.handle({
-        platform: "whatsapp", conversationId: "me", userId: "me", text,
-        reply: async (r) => { replies.push(r); }, ...extra,
-    }, { key: "whatsapp:me" });
+        platform: platforms[0],
+        conversationId: "me",
+        userId: "me",
+        text,
+        reply: async (r, opts) => { replies.push({ text: r, raw: Boolean(opts?.raw) }); },
+        ...extra,
+    });
 
-    return { skill, say, replies, sent, Bill, ai, advance: (ms) => { clock = new Date(+clock + ms); } };
+    return { skill, say, replies };
 }
 
-const photo = { mimeType: "image/jpeg", load: async () => Buffer.from("jpeg") };
-
-test("text bill -> preview -> confirm sends exactly the bill and saves it", async () => {
-    const { say, replies, sent, Bill } = await setup();
+test("stateless bill skill immediately returns a clean copy-paste template with zero DB or confirmation step", async () => {
+    const { say, replies } = setup();
 
     assert.equal(await say("水电费 9月 wifi 100 水 6.50 电 25.6"), true);
-    assert.equal(sent.length, 0, "nothing is sent before confirming");
-    assert.match(replies[0], /草稿/);
-    assert.match(replies[0], /总计 RM66\.05/);
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].raw, true);
+    assert.equal(replies[0].text, [
+        "水电费",
+        "2026 年 9 月",
+        "Wi-Fi = 100.00 / 2 = 50.00",
+        "水费 = 6.50 / 2 = 3.25",
+        "电费 = 25.60 / 2 = 12.80",
+        "总计 RM66.05",
+    ].join("\n"));
 
-    assert.equal(await say("确认"), true);
-    assert.deepEqual(sent, [{
-        to: "60111111111",
-        text: "水电费\n2026 年 9 月\nWi-Fi = 100.00 / 2 = 50.00\n水费 = 6.50 / 2 = 3.25\n电费 = 25.60 / 2 = 12.80\n总计 RM66.05",
-    }]);
-    const saved = await Bill.findOne();
-    assert.equal(saved.totalCents, 6605);
-    assert.equal(saved.month, 9);
-
-    // The draft is gone: a second 确认 is just normal chat
+    // Stateless: a subsequent message is NOT trapped in any draft state
     assert.equal(await say("确认"), false);
-});
-
-test("corrections, removals and cancel while a draft is open", async () => {
-    const { say, replies, sent } = await setup();
-    await say("水电费 wifi 100 电 25.6");
-
-    await say("电 30");
-    assert.match(replies.at(-1), /电费 = 30\.00 \/ 2 = 15\.00/);
-
-    await say("删 wifi");
-    assert.doesNotMatch(replies.at(-1), /Wi-Fi/);
-
-    await say("取消");
-    assert.equal(await say("确认"), false);
-    assert.equal(sent.length, 0);
-});
-
-test("other messages fall through to chat and keep the draft", async () => {
-    const { say } = await setup();
-    await say("水电费 wifi 100");
     assert.equal(await say("今天天气怎么样"), false);
-    assert.equal(await say("确认"), true);
 });
 
-test("bill photos are read by the model and merged; the printed month is used", async () => {
-    const { say, replies, ai } = await setup({
-        extracted: { items: [{ category: "electricity", name: "TNB", amount: 25.6 }, { category: "other", name: "Indah Water", amount: 8 }], year: 2026, month: 8 },
-    });
+test("merges configured default fixed items and supports positional shorthand + implicit WhatsApp utility items", async () => {
+    const { say, replies } = setup({ defaultItemsText: "Wi-Fi 100", allowImplicit: true });
 
-    await say("水电费", { images: [photo] });
-    assert.equal(ai.extractCalls, 1);
-    assert.match(replies.at(-1), /2026 年 8 月/);
-    assert.match(replies.at(-1), /电费 = 25\.60/);
-    assert.match(replies.at(-1), /Indah Water = 8\.00/);
+    // Positional 2 numbers: water + electricity + default Wi-Fi
+    assert.equal(await say("水电费 6.5 25.6"), true);
+    assert.match(replies.at(-1).text, /Wi-Fi = 100\.00 \/ 2 = 50\.00/);
+    assert.match(replies.at(-1).text, /水费 = 6\.50 \/ 2 = 3\.25/);
+    assert.match(replies.at(-1).text, /电费 = 25\.60 \/ 2 = 12\.80/);
+    assert.match(replies.at(-1).text, /总计 RM66\.05/);
 
-    // A photo sent later (no caption) is added to the open draft
-    await say("", { images: [photo] });
-    assert.equal(ai.extractCalls, 2);
+    // Implicit utility items without typing "水电费"
+    assert.equal(await say("水 8 电 30"), true);
+    assert.match(replies.at(-1).text, /总计 RM69\.00/);
+
+    // Ordinary expense notes do not falsely trigger
+    assert.equal(await say("午饭 18"), false);
 });
 
-test("a month typed by the user wins over the month read from the photo", async () => {
-    const { say, replies } = await setup({ extracted: { items: [{ category: "water", name: "Air Selangor", amount: 6.5 }], year: 2026, month: 8 } });
-    await say("水电费 9月", { images: [photo] });
-    assert.match(replies.at(-1), /2026 年 9 月/);
+test("bare keyword shows concise usage hint; leftover text gets a separate note after raw template", async () => {
+    const { say, replies } = setup({ defaultItemsText: "Wi-Fi 100" });
+
+    assert.equal(await say("水电费"), true);
+    assert.equal(replies.at(-1).raw, false);
+    assert.match(replies.at(-1).text, /水电费模版用法/);
+    assert.match(replies.at(-1).text, /Wi-Fi RM100\.00/);
+
+    assert.equal(await say("水电费 水 10 谢谢"), true);
+    assert.equal(replies.at(-2).raw, true);
+    assert.match(replies.at(-2).text, /水费 = 10\.00/);
+    assert.equal(replies.at(-1).raw, false);
+    assert.match(replies.at(-1).text, /谢谢/);
 });
 
-test("unreadable photos give a clear message instead of a bill", async () => {
-    const { say, replies } = await setup({ extracted: new Error("model down") });
-    await say("水电费", { images: [photo] });
-    assert.match(replies.at(-1), /图片识别失败/);
-    assert.match(replies.at(-1), /用法/);
+test("respects platforms, allowedUsers, and ignores unmentioned ambient remarks without amounts", async () => {
+    const { skill } = setup({ platforms: ["discord"], allowedUsers: ["owner-1"] });
+
+    assert.equal(await skill.handle({ platform: "whatsapp", userId: "owner-1", text: "水电费 6 20", reply: async () => {} }), false);
+    assert.equal(await skill.handle({ platform: "discord", userId: "stranger", text: "水电费 6 20", reply: async () => {} }), false);
+
+    // Casual group chat remark without numbers falls through to normal chat
+    assert.equal(await skill.handle({
+        platform: "discord",
+        userId: "owner-1",
+        direct: false,
+        text: "水电费这个月好贵啊",
+        reply: async () => {},
+    }), false);
 });
 
-test("no recipient configured: preview works, sending is refused", async () => {
-    const { say, replies, sent } = await setup({ recipient: null });
-    await say("水电费 wifi 100");
-    assert.match(replies.at(-1), /BILL_RECIPIENT/);
-    await say("确认");
-    assert.equal(sent.length, 0);
-});
-
-test("drafts expire after 6 hours", async () => {
-    const { say, advance } = await setup();
-    await say("水电费 wifi 100");
-    advance(6 * 60 * 60 * 1000 + 1);
-    assert.equal(await say("确认"), false);
-});
-
-test("other platforms cannot use the skill", async () => {
-    const { skill } = await setup();
-    const handled = await skill.handle({ platform: "discord", text: "水电费 wifi 100", reply: async () => {} }, { key: "discord:c" });
-    assert.equal(handled, false);
-});
-
-test("discord bill skill: fallbackToCurrentChannel posts to current channel and saves without touching WhatsApp", async () => {
-    const { Bill } = await createTestDb();
-    const discordSent = [];
-    const whatsappSent = [];
-    const adapters = new Map([
-        ["discord", { send: async (to, text) => { discordSent.push({ to, text }); } }],
-        ["whatsapp", { send: async (to, text) => { whatsappSent.push({ to, text }); } }],
-    ]);
-    const ai = { async extractJson() { return { items: [] }; } };
-    const now = () => new Date(2026, 8, 20);
-
-    const whatsappSkill = createBillSkill({
-        ai, Bill, adapters, recipient: "60111111111", people: 2, platforms: ["whatsapp"], now, logger: silentLogger,
-    });
-    const discordSkill = createBillSkill({
-        ai, Bill, adapters, recipient: undefined, fallbackToCurrentChannel: true, people: 2, platforms: ["discord"], now, logger: silentLogger,
-    });
-
-    const replies = [];
-    const sayDiscord = (text, extra = {}) => discordSkill.handle({
-        platform: "discord", conversationId: "chan-1", userId: "u-1", text,
-        reply: async (r) => { replies.push(r); }, ...extra,
-    }, { key: "discord:chan-1" });
-
-    assert.equal(await whatsappSkill.handle({ platform: "discord", conversationId: "chan-1", userId: "u-1", text: "水电费 wifi 100", reply: async () => {} }, { key: "discord:chan-1" }), false);
-    assert.equal(await sayDiscord("水电费 9月 wifi 100 水 6.50"), true);
-    assert.match(replies[0], /输出最终账单并保存/);
-    assert.equal(discordSent.length, 0);
-
-    assert.equal(await sayDiscord("确认"), true);
-    assert.equal(whatsappSent.length, 0, "Discord confirmation must never send via WhatsApp");
-    assert.deepEqual(discordSent, [{
-        to: "chan-1",
-        text: "水电费\n2026 年 9 月\nWi-Fi = 100.00 / 2 = 50.00\n水费 = 6.50 / 2 = 3.25\n总计 RM53.25",
-    }]);
-    assert.match(replies.at(-1), /账单已确认并保存/);
-
-    const saved = await Bill.findOne();
-    assert.equal(saved.platform, "discord");
-    assert.equal(saved.recipient, "chan-1");
-    assert.equal(saved.totalCents, 5325);
-});
-
-test("discord bill skill: explicit channel recipient and allowedUsers restriction", async () => {
-    const { Bill } = await createTestDb();
-    const sent = [];
-    const adapters = new Map([["discord", { send: async (to, text) => { sent.push({ to, text }); } }]]);
-    const ai = { async extractJson() { return { items: [] }; } };
-    const skill = createBillSkill({
-        ai, Bill, adapters, recipient: "bill-chan", fallbackToCurrentChannel: true, allowedUsers: ["owner-1"],
-        people: 2, platforms: ["discord"], now: () => new Date(2026, 8, 20), logger: silentLogger,
-    });
-
-    const replies = [];
-    const sayAs = (userId, text) => skill.handle({
-        platform: "discord", conversationId: "chan-1", userId, text,
-        reply: async (r) => { replies.push(r); },
-    }, { key: "discord:chan-1" });
-
-    assert.equal(await sayAs("stranger", "水电费 wifi 100"), false);
-    assert.equal(await sayAs("owner-1", "水电费 wifi 100"), true);
-    assert.equal(await sayAs("stranger", "取消"), false, "unauthorized user cannot cancel owner's draft");
-    assert.equal(await sayAs("stranger", "确认"), false, "unauthorized user cannot confirm owner's draft");
-    assert.equal(sent.length, 0);
-
-    assert.equal(await sayAs("owner-1", "确认"), true);
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].to, "bill-chan");
-});
-
-test("DiscordAdapter.normalize accepts images and PDF bill attachments", async () => {
+test("DiscordAdapter.normalize accepts images and PDF attachments", async () => {
     process.env.GEMINI_API_KEY ||= "test-key";
     const { DiscordAdapter } = await import("../src/adapters/discord/index.js");
     const adapter = new DiscordAdapter({
@@ -212,7 +118,7 @@ test("DiscordAdapter.normalize accepts images and PDF bill attachments", async (
         system: false,
         channel: { id: "c-1", sendTyping: async () => {} },
         mentions: { has: (u) => u === botUser },
-        content: "<@bot-99> 水电费",
+        content: "<@bot-99> 看看附件",
         inGuild: () => true,
         attachments: new Map([
             ["1", { contentType: "image/jpeg", url: "https://example.com/a.jpg" }],
@@ -223,30 +129,8 @@ test("DiscordAdapter.normalize accepts images and PDF bill attachments", async (
 
     const incoming = adapter.normalize(msg);
     assert.equal(incoming.platform, "discord");
-    assert.equal(incoming.text, "水电费");
+    assert.equal(incoming.text, "看看附件");
     assert.deepEqual(incoming.images.map((i) => i.mimeType), ["image/jpeg", "application/pdf"]);
-});
-
-test("bill skill: ambient unmentioned casual remark is ignored, while partial attachment failure still processes the rest", async () => {
-    let typingCalls = 0;
-    const { say, replies } = await setup({
-        extracted: { items: [{ category: "electricity", name: "TNB", amount: 25.6 }], year: 2026, month: 9 },
-    });
-
-    // Casual remark without @mention, items, or images falls through to chat
-    assert.equal(await say("水电费这个月好贵啊", { direct: false }), false);
-    assert.equal(replies.length, 0);
-
-    // Partial attachment download failure still extracts the valid photo and calls typing()
-    const broken = { mimeType: "image/jpeg", load: async () => { throw new Error("timeout"); } };
-    assert.equal(await say("水电费", {
-        direct: false,
-        images: [broken, photo],
-        typing: async () => { typingCalls++; },
-    }), true);
-    assert.equal(typingCalls, 1);
-    assert.match(replies.at(-1), /1 份附件下载失败/);
-    assert.match(replies.at(-1), /电费 = 25\.60/);
 });
 
 test("DiscordAdapter: DM without mention, ambient mode, and multi-photo burst merging", async () => {
@@ -299,7 +183,7 @@ test("DiscordAdapter: DM without mention, ambient mode, and multi-photo burst me
     // Debounce merges rapid text + multiple photos into one message
     const delivered = [];
     const m1 = adapter.normalize(makeMsg({
-        content: "<@bot-99> 水电费",
+        content: "<@bot-99> 帮我看图",
         mentionsBot: true,
         attachments: [{ contentType: "image/jpg", url: "https://example.com/1.jpg" }],
     }));
@@ -313,7 +197,7 @@ test("DiscordAdapter: DM without mention, ambient mode, and multi-photo burst me
 
     assert.equal(delivered.length, 1);
     assert.equal(delivered[0].direct, true);
-    assert.equal(delivered[0].text, "水电费");
+    assert.equal(delivered[0].text, "帮我看图");
     assert.deepEqual(delivered[0].images.map((i) => i.mimeType), ["image/jpeg", "application/pdf"]);
 
     // Multi-speaker merge preserves speaker names

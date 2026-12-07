@@ -3,13 +3,18 @@ import { isHardRequest } from "../services/difficulty.js";
 /**
  * Platform-independent message handling.
  *
- * Every adapter (Discord today, WhatsApp later) turns its native event into an
- * IncomingMessage and hands it to router.handle(). Nothing in here may touch a
- * platform SDK.
+ * Every adapter turns its native event into an IncomingMessage and hands it to
+ * router.handle(). Nothing in here may touch a platform SDK.
  *
  * @typedef {object} IncomingImage
  * @property {string} mimeType
  * @property {() => Promise<Buffer>} load  downloads the image (adapter knows how to authenticate)
+ *
+ * @typedef {object} ReplyContext
+ * @property {string} [userName]
+ * @property {string} [text]
+ * @property {boolean} [hasAttachments]
+ * @property {boolean} [isSelf]
  *
  * @typedef {object} IncomingMessage
  * @property {string} platform        adapter name, e.g. "discord"
@@ -20,9 +25,11 @@ import { isHardRequest } from "../services/difficulty.js";
  * @property {boolean} [direct]       false for unsolicited ambient group chatter (defaults to true)
  * @property {boolean} [addressedToOthers] true when explicitly mentioning other members without the bot
  * @property {boolean} [prefixedText] true when `text` already carries speaker prefixes
+ * @property {ReplyContext | null} [replyTo] quoted / replied-to message metadata
  * @property {string} [text]
  * @property {IncomingImage[]} [images]
- * @property {(text: string) => Promise<unknown>} reply
+ * @property {(text: string, opts?: { raw?: boolean }) => Promise<unknown>} reply
+ * @property {(emoji: string) => Promise<unknown>} [react]
  * @property {() => Promise<unknown>} [typing]
  */
 
@@ -38,19 +45,54 @@ const UNCONFIGURED_TIP = "\n\n_💡 本频道尚未设定我的个性，目前�
 
 const AMBIENT_GUIDANCE = [
     "你现在在一个群聊频道里，这条最新消息没有专门 @ 你。",
-    "请像群里的普通真人朋友一样自然决定要不要搭话：",
-    "- 如果大家在聊适合你接梗、回答、关心或参与的话题（或刚才正在和你连续聊天），就简短自然地回复（保持你原本的个性，不要长篇大论）。",
-    "- 如果大家只是在互相交代私事、闲聊无关内容、或没什么需要你接话的，请只回复 [SKIP]（不要带其他任何文字）。",
+    "请像群里的普通真人朋友一样自然决定怎么互动（三选一）：",
+    "- 搭话：如果大家在聊适合你接梗、吐槽、回答或关心的话题（或刚才正在和你连续聊天），就简短自然地回复（保持你原本的个性，不要长篇大论；想顺手给原消息点表情可在开头加 [REACT:😂]）。",
+    "- 只点表情：如果这句话好笑、离谱或值得表态，但没必要专门打字插话，请只回复 [REACT:😂]（可换成 💀 👀 👍 🔥 ❤️ 🤔 🫡 等单个契合的 Emoji，不刷屏又有活人感）。",
+    "- 保持安静：如果大家只是在互相交代私事、闲聊无关内容、或没什么需要你接话的，请只回复 [SKIP]（不要带其他任何文字）。",
 ].join("\n");
 
 const isSkipReply = (text) => /^\[?SKIP\]?$/i.test(text.replace(/[。.!！\s]/g, ""));
+const REACT_TAG_RE = /\[REACT:\s*([^\]]+?)\s*\]/gi;
+
+/**
+ * Extracts `[SKIP]` and `[REACT:emoji]` directives from a model response.
+ * Returns clean user-facing `text` with directive tags stripped.
+ */
+export function parseModelDirectives(rawAnswer) {
+    const raw = String(rawAnswer ?? "").trim();
+    if (!raw) return { skip: false, reactions: [], text: "" };
+    if (isSkipReply(raw)) return { skip: true, reactions: [], text: "" };
+
+    const reactions = [];
+    const stripped = raw.replace(REACT_TAG_RE, (_, token) => {
+        const emoji = token.trim();
+        if (emoji && emoji.length <= 16 && !/\s/.test(emoji) && reactions.length < 2 && !reactions.includes(emoji)) {
+            reactions.push(emoji);
+        }
+        return "";
+    }).trim();
+
+    if (stripped && isSkipReply(stripped) && reactions.length === 0) {
+        return { skip: true, reactions: [], text: "" };
+    }
+    return { skip: false, reactions, text: stripped };
+}
+
+function formatReplyQuote(replyTo) {
+    if (!replyTo) return "";
+    const snippet = String(replyTo.text ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+    const body = snippet || (replyTo.hasAttachments ? "[图片/附件]" : "");
+    if (!body) return "";
+    const speaker = replyTo.isSelf ? "你之前的发言" : (replyTo.userName || "群友");
+    return `「回复 ${speaker}: "${body}"」`;
+}
 
 /**
  * A skill gets first look at each message, before AI chat.
  * @typedef {object} Skill
  * @property {string} name
- * @property {(message: IncomingMessage, ctx: { key: string }) => Promise<boolean>} handle
- *           resolve true when the message was handled (AI chat is then skipped)
+ * @property {(message: IncomingMessage, ctx: { key: string }) => Promise<boolean | "silent">} handle
+ *           resolve true when handled (counted in stats), "silent" to quietly drop without counting, or false to pass through
  */
 
 /**
@@ -89,10 +131,10 @@ export function createRouter({
     // Since this process started, shown on the /status page
     const stats = { handled: 0, failed: 0, lastError: null };
 
-    function bufferAmbient(key, message, text) {
+    function bufferAmbient(key, message, text, extraSuffix = "") {
         const count = message.images?.length ?? 0;
         const marker = count > 1 ? `[${count}张图片]` : count === 1 ? "[图片]" : "";
-        const raw = [text, marker].filter(Boolean).join(" ");
+        const raw = [text, marker, extraSuffix].filter(Boolean).join(" ");
         if (!raw) return;
         const line = message.isGroup && !message.prefixedText && message.userName
             ? `${message.userName}: ${raw}`
@@ -115,7 +157,8 @@ export function createRouter({
 
     async function process(message, key) {
         for (const skill of skills) {
-            if (await skill.handle(message, { key })) return true;
+            const outcome = await skill.handle(message, { key });
+            if (outcome) return outcome !== "silent";
         }
 
         const isDirect = message.direct !== false;
@@ -159,13 +202,15 @@ export function createRouter({
             return isDirect && Boolean(message.images?.length);
         }
 
-        const userText = message.isGroup && text && message.userName && !message.prefixedText
+        const quote = formatReplyQuote(message.replyTo);
+        const speakerLine = message.isGroup && text && message.userName && !message.prefixedText
             ? `${message.userName}: ${text}`
             : text;
+        const userText = [quote, speakerLine].filter(Boolean).join("\n");
 
         const buffered = ambientBuffers.get(key) ?? [];
         const promptText = buffered.length
-            ? `（以下是频道里刚才的群聊上下文，你当时没有发言）：\n${buffered.join("\n")}\n\n（最新消息）：\n${userText}`
+            ? `（以下是频道里刚才的群聊上下文，你当时没有打字发言）：\n${buffered.join("\n")}\n\n（最新消息）：\n${userText}`
             : userText;
 
         const [baseSystem, settings] = await Promise.all([getSystemPrompt(key), getSettings()]);
@@ -176,12 +221,33 @@ export function createRouter({
 
         // Unsolicited group chatter always stays on the cheap model
         const tier = isDirect && isHardRequest(text) ? "hard" : "simple";
-        const answer = (await ai.generate({ system, history, text: promptText, images, tier, conversation: key })).trim();
-        if (!answer) throw new Error("Model returned an empty response");
+        const rawAnswer = (await ai.generate({ system, history, text: promptText, images, tier, conversation: key })).trim();
+        if (!rawAnswer) throw new Error("Model returned an empty response");
 
-        if (!isDirect && isSkipReply(answer)) {
+        const { skip, reactions, text: answer } = parseModelDirectives(rawAnswer);
+
+        if (!isDirect && skip) {
             bufferAmbient(key, message, text);
             return false;
+        }
+
+        for (const emoji of reactions) {
+            await Promise.resolve(message.react?.(emoji)).catch(() => {});
+        }
+
+        // Reaction-only response (no text reply needed)
+        if (!answer) {
+            if (reactions.length === 0) return false;
+            if (!isDirect) {
+                bufferAmbient(key, message, text, `[你点了表情 ${reactions.join("")}]`);
+                lastAmbientReplyAt.set(key, now());
+                return true;
+            }
+            if (!message.react) {
+                await message.reply(reactions.join(" "));
+            }
+            lastActiveAt.set(key, now());
+            return true;
         }
 
         ambientBuffers.delete(key);

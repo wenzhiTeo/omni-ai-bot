@@ -2,36 +2,34 @@ import {
     formatRecurrence,
     nextMonthlyOccurrence,
     nextOccurrence,
+    nextWeeklyOccurrence,
     parseClockTime,
+    parseWeekday,
 } from "../../services/reminder.js";
 import { ago, bytes, duration, num, platformName } from "../../utils/format.js";
-import { formatCents } from "../bills/calc.js";
 
 export const WHATSAPP_HELP_TEXT = [
-    "📖 *WhatsApp 小助手使用指南*",
-    "（仅监听「给自己发消息」，随时发 *帮助* 或 *?* 查看本菜单）",
+    "📖 *WhatsApp 小工具指南*",
+    "（平时随手发备忘、链接、图片默认静默不打扰、不耗额度）",
     "",
-    "💸 *1. 水电费分摊*",
-    "• 文字：水电费 9月 wifi 100 水 6.50 电 25.6",
-    "• 照片/PDF：发账单图或 PDF（支持相册多选连发），配文写「水电费」",
-    "• 草稿操作：发「电 25.60」改金额、「删 电」删项、补发图追加、「确认」发送、「取消」放弃",
-    "• 查记录：发 *最近账单*（或 /bills）",
+    "💸 *1. 水电费模版（直接返回纯净文本，长按即可复制）*",
+    "• 极简（水+电）：水电费 6.5 25.6",
+    "• 指定项目：水电费 9月 wifi 100 水 6.50 电 25.6",
+    "• 临时改人数：水电费 3人 水 9 电 30",
     "",
-    "⏰ *2. 定时提醒*",
-    "• 一次性：提醒 1430 拿快递（支持 14:30 或 1430）",
-    "• 每天/每周：提醒 每天 0900 吃药 ｜ 提醒 每周 2000 倒垃圾",
-    "• 每月固定日：提醒 每月5号 2000 算水电费",
-    "• 管理：发 *提醒列表*（/reminders）或 *清空提醒*（/clear-reminders）",
+    "⏰ *2. 随手提醒（零额度本地定时）*",
+    "• 倒计时：提醒 20分钟后 关火 ｜ 提醒 半小时后 拿外卖",
+    "• 定点/周期：提醒 1430 开会 ｜ 提醒 每周三 2000 倒垃圾 ｜ 提醒 每月5号 2000 算水电费",
+    "• 管理：发 *提醒列表* 查看 ｜ *删提醒 1* 单删 ｜ *清空提醒* 全清",
     "",
-    "🛠️ *3. 状态与对话*",
-    "• *状态*（或 /status）：查看连接、模型与服务器状态",
-    "• *重置*（或 清空记忆 / /reset）：清空当前聊天上下文",
-    "• 其他任意文字、图片或 PDF：直接和 AI 对话",
+    "🤖 *3. 按需问 AI 与状态*",
+    "• 唤醒 AI：以 *.* 或 *ai * 开头（如：`. 帮我翻译这段话`）",
+    "• *状态*（/status）：查看连接与服务器状态 ｜ *重置*（/reset）：清空 AI 记忆",
 ].join("\n");
 
 export const WHATSAPP_WELCOME_TEXT = [
     "🎉 WhatsApp 已成功关联！",
-    "我只监听你自己的「给自己发消息」聊天，不会回复别人或群聊。",
+    "我只监听你自己的「给自己发消息」，且平时你随手存备忘/图片时保持安静不插嘴。",
     "",
     WHATSAPP_HELP_TEXT,
 ].join("\n");
@@ -41,41 +39,100 @@ const STATUS_TRIGGERS = new Set(["status", "/status", "状态", "运行状态"])
 const RESET_TRIGGERS = new Set(["reset", "/reset", "重置", "清空记忆", "清除记忆"]);
 const LIST_REMINDERS_TRIGGERS = new Set(["reminders", "/reminders", "提醒列表", "我的提醒", "查看提醒"]);
 const CLEAR_REMINDERS_TRIGGERS = new Set(["clear-reminders", "/clear-reminders", "清空提醒", "清除提醒", "删除全部提醒"]);
-const BILLS_TRIGGERS = new Set(["bills", "/bills", "最近账单", "账单记录", "历史账单"]);
+const DELETE_REMINDER_RE = /^(?:删(?:除)?提醒|\/del-reminder)\s*#?(\d+)$/i;
+const AI_WAKE_PREFIX_RE = /^(?:[.。](?=\s|[^\w.])\s*|ai\s+|问\s+)/i;
 
 const REMIND_USAGE = [
     "⏰ 提醒用法：",
-    "• 一次性：提醒 1430 拿快递（或 14:30）",
-    "• 每天/每周：提醒 每天 0900 吃药 ｜ 提醒 每周 2000 倒垃圾",
+    "• 倒计时：提醒 20分钟后 关火 ｜ 提醒 半小时后 拿外卖",
+    "• 一次性：提醒 1430 拿快递（或 明早9点 交周报）",
+    "• 每天/每周：提醒 每天 0900 吃药 ｜ 提醒 每周三 2000 倒垃圾",
     "• 每月：提醒 每月5号 2000 算水电费",
-    "• 查看/清空：发「提醒列表」或「清空提醒」",
+    "• 管理：发「提醒列表」、「删提醒 1」或「清空提醒」",
 ].join("\n");
 
 function parseFlexibleClock(token) {
-    const normalized = String(token ?? "").trim().replace(/^(\d{1,2})[:：](\d{2})$/, "$1$2");
-    return parseClockTime(normalized);
+    const raw = String(token ?? "").trim();
+    const normalized = raw.replace(/^(\d{1,2})[:：](\d{2})$/, (_, h, m) => `${h.padStart(2, "0")}${m}`);
+    const hhmm = parseClockTime(normalized);
+    if (hhmm) return hhmm;
+
+    // Support Chinese colloquial clock: "9点", "9点半", "下午3点", "晚上8点15"
+    const cnClock = /^(早上|上午|中午|下午|傍晚|晚上)?\s*(\d{1,2})\s*[点时](?:(半)|(\d{1,2})分?)?$/.exec(raw);
+    if (!cnClock) return null;
+    const [, period, hStr, half, mStr] = cnClock;
+    let hours = Number(hStr);
+    const minutes = half ? 30 : (mStr ? Number(mStr) : 0);
+    if (minutes > 59 || hours > 23) return null;
+    if ((period === "下午" || period === "傍晚" || period === "晚上") && hours < 12) hours += 12;
+    if (period === "中午" && hours < 11) hours += 12;
+    if (hours > 23) return null;
+    return { hours, minutes };
+}
+
+/** Parse relative offsets like "20分钟后", "半小时后", "1.5小时后", "2天后" into milliseconds. */
+function parseRelativeOffsetMs(token) {
+    const s = String(token ?? "").trim();
+    if (/^半个?小时后?$/.test(s)) return 30 * 60_000;
+    if (/^一?刻钟后?$/.test(s)) return 15 * 60_000;
+    const m = /^(\d+(?:\.\d+)?)\s*(分钟?|mins?|m|小时|钟头|hrs?|h|天|days?|d)后?$/i.exec(s);
+    if (!m) return null;
+    const val = Number(m[1]);
+    if (!Number.isFinite(val) || val <= 0) return null;
+    const unit = m[2].toLowerCase();
+    if (unit.startsWith("分") || unit.startsWith("m")) return Math.round(val * 60_000);
+    if (unit.startsWith("小") || unit.startsWith("钟") || unit.startsWith("h")) return Math.round(val * 3600_000);
+    if (unit.startsWith("天") || unit.startsWith("d")) return Math.round(val * 86_400_000);
+    return null;
 }
 
 /**
  * Parses a WhatsApp reminder command, returning:
  * - null when `text` is ordinary chat (e.g. "提醒我一下这周末有空吗")
  * - { error: true } when clearly intended as a command ("/remind ..." or bare "提醒") with bad syntax
- * - { time, recurrence, message } when valid
+ * - { repeatType, anchorDay, weekday, time, offsetMs, dayOffset, message } when valid
  */
 export function parseWhatsAppRemind(text) {
     const trimmed = String(text ?? "").trim();
     const slashMatch = /^\/remind(?:\s+(.*))?$/i.exec(trimmed);
-    const cnPrefixMatch = /^提醒(?:\s+(.*))?$/.exec(trimmed);
+    const cnPrefixMatch = /^提醒(?:我)?(?:\s+(.*))?$/.exec(trimmed);
 
     if (!slashMatch && !cnPrefixMatch) return null;
 
     const rest = (slashMatch ? slashMatch[1] : cnPrefixMatch[1])?.trim() ?? "";
-    if (!rest) return { error: true };
+    if (!rest) return trimmed === "提醒" || slashMatch ? { error: true } : null;
 
     const tokens = rest.split(/\s+/);
+
+    // 1. Relative countdown: "提醒 20分钟后 关火" / "提醒 半小时后 拿外卖"
+    const offsetMs = parseRelativeOffsetMs(tokens[0]);
+    if (offsetMs !== null) {
+        const message = tokens.slice(1).join(" ").trim();
+        if (!message) return { error: true };
+        return { repeatType: "relative", offsetMs, message };
+    }
+
+    // 2. Natural day prefix fused with clock: "明早9点 拿快递" / "明天 14:30 开会" / "后天 0900 出发"
+    const fusedTomorrow = /^(明早|明晚|明天|明日|后天)(.*)$/.exec(tokens[0]);
+    if (fusedTomorrow) {
+        const prefix = fusedTomorrow[1];
+        const dayOffset = prefix === "后天" ? 2 : 1;
+        const defaultPeriod = prefix === "明晚" ? "晚上" : (prefix === "明早" ? "早上" : "");
+        const inlineRest = fusedTomorrow[2].trim();
+        const timeStr = inlineRest ? `${defaultPeriod}${inlineRest}` : `${defaultPeriod}${tokens[1] ?? ""}`;
+        const usedTokens = inlineRest ? 1 : 2;
+        const time = parseFlexibleClock(timeStr);
+        if (time) {
+            const message = tokens.slice(usedTokens).join(" ").trim();
+            if (!message) return { error: true };
+            return { repeatType: "dayOffset", dayOffset, time, message };
+        }
+    }
+
     let idx = 0;
     let repeatType = "once";
     let anchorDay = null;
+    let weekday = null;
 
     const first = tokens[0].toLowerCase();
     if (first === "每天" || first === "每日" || first === "daily") {
@@ -84,6 +141,19 @@ export function parseWhatsAppRemind(text) {
     } else if (first === "每周" || first === "weekly") {
         repeatType = "weekly";
         idx = 1;
+        // Optional separate weekday token: "提醒 每周 三 2000 倒垃圾" or "提醒 每周 周三 2000 倒垃圾"
+        const nextDay = tokens[1] ? parseWeekday(tokens[1]) : null;
+        if (nextDay !== null) {
+            weekday = nextDay;
+            idx = 2;
+        }
+    } else if (/^每周.+/.test(tokens[0])) {
+        const parsedDay = parseWeekday(tokens[0]);
+        if (parsedDay !== null) {
+            repeatType = "weekly";
+            weekday = parsedDay;
+            idx = 1;
+        }
     } else {
         const monthlyInline = /^(?:每月|monthly)(?::?(\d{1,2})[号日]?)?$/i.exec(tokens[0]);
         if (monthlyInline) {
@@ -101,7 +171,6 @@ export function parseWhatsAppRemind(text) {
     const timeToken = tokens[idx];
     const time = parseFlexibleClock(timeToken);
     if (!time) {
-        // For Chinese "提醒 ...", if the token isn't a time/schedule, treat it as normal chat
         return slashMatch ? { error: true } : null;
     }
 
@@ -112,7 +181,9 @@ export function parseWhatsAppRemind(text) {
     const reminderText = tokens.slice(idx + 1).join(" ").trim();
     if (!reminderText) return { error: true };
 
-    return { repeatType, anchorDay, time, message: reminderText };
+    const result = { repeatType, anchorDay, time, message: reminderText };
+    if (weekday !== null) result.weekday = weekday;
+    return result;
 }
 
 function formatStatusText(status, nowMs = Date.now()) {
@@ -160,11 +231,14 @@ function formatDateTime(date) {
 /**
  * Built-in WhatsApp self-chat helper commands (zero AI token usage).
  *
+ * When `silentUnmatched` is true (default on live WhatsApp), random notes, links, and photos
+ * sent to your "Message yourself" chat stay completely silent unless prefixed with `.` / `ai ` / `问 `.
+ *
  * @param {object} deps
  * @param {import("../../services/reminder.js").ReminderService} deps.reminderService
  * @param {{ clear: (key: string) => Promise<number> }} deps.conversationStore
  * @param {() => Promise<object>} deps.getStatus
- * @param {import("sequelize").ModelStatic<any>} [deps.Bill]
+ * @param {boolean} [deps.silentUnmatched] swallow non-command messages unless explicitly prefixed for AI
  * @param {string[]} [deps.platforms]
  * @param {() => Date} [deps.now]
  */
@@ -172,7 +246,7 @@ export function createWhatsAppCommandSkill({
     reminderService,
     conversationStore,
     getStatus,
-    Bill = null,
+    silentUnmatched = false,
     platforms = ["whatsapp"],
     now = () => new Date(),
 }) {
@@ -181,10 +255,24 @@ export function createWhatsAppCommandSkill({
 
         async handle(message, { key }) {
             if (!platforms.includes(message.platform)) return false;
-            if ((message.images?.length ?? 0) > 0) return false;
 
             const raw = (message.text ?? "").trim();
-            if (!raw) return false;
+
+            // Explicit AI wake prefix (". 帮我翻译..." / "ai ..." / "问 ..."): pass through to Gemini
+            const wakeMatch = AI_WAKE_PREFIX_RE.exec(raw);
+            if (wakeMatch) {
+                const promptText = raw.slice(wakeMatch[0].length).trim();
+                if (promptText || (message.images?.length ?? 0) > 0) {
+                    message.text = promptText;
+                    return false;
+                }
+            }
+
+            if ((message.images?.length ?? 0) > 0) {
+                return silentUnmatched ? "silent" : false;
+            }
+
+            if (!raw) return silentUnmatched ? "silent" : false;
             const lower = raw.toLowerCase();
 
             // 1. Help / Menu
@@ -216,7 +304,7 @@ export function createWhatsAppCommandSkill({
             if (LIST_REMINDERS_TRIGGERS.has(lower)) {
                 const list = await reminderService.list(message.platform, message.userId);
                 if (list.length === 0) {
-                    await message.reply("📭 你目前没有待发送的提醒。\n发「提醒 1430 拿快递」即可添加。");
+                    await message.reply("📭 你目前没有待发送的提醒。\n发「提醒 20分钟后 拿外卖」或「提醒 1430 开会」即可添加。");
                     return true;
                 }
                 const lines = [`⏰ *待发送的提醒（${list.length} 个）*：`];
@@ -224,11 +312,25 @@ export function createWhatsAppCommandSkill({
                     const repeat = formatRecurrence(item.recurrence);
                     lines.push(`${index + 1}. ${formatDateTime(item.dueAt)}${repeat ? `（${repeat}）` : ""} — ${item.text}`);
                 });
+                lines.push("\n💡 发「删提醒 序号」（如 `删提醒 1`）可单条删除。");
                 await message.reply(lines.join("\n"));
                 return true;
             }
 
-            // 5. Clear reminders
+            // 5. Delete single reminder by 1-based index
+            const delMatch = DELETE_REMINDER_RE.exec(raw);
+            if (delMatch) {
+                const index = Number(delMatch[1]);
+                const removed = await reminderService.removeByIndex(message.platform, message.userId, index);
+                if (!removed) {
+                    await message.reply(`⚠️ 没有找到第 ${index} 条提醒，可先发「提醒列表」查看序号。`);
+                } else {
+                    await message.reply(`🗑️ 已删除提醒 #${index}：${removed.text}`);
+                }
+                return true;
+            }
+
+            // 6. Clear all reminders
             if (CLEAR_REMINDERS_TRIGGERS.has(lower)) {
                 const cleared = await reminderService.clear(message.platform, message.userId);
                 await message.reply(
@@ -239,24 +341,11 @@ export function createWhatsAppCommandSkill({
                 return true;
             }
 
-            // 6. Recent utility bills
-            if (BILLS_TRIGGERS.has(lower)) {
-                if (!Bill) return false;
-                const rows = await Bill.findAll({ order: [["createdAt", "DESC"], ["id", "DESC"]], limit: 3 });
-                if (rows.length === 0) {
-                    await message.reply("📭 还没有已确认保存的水电费账单记录。");
-                    return true;
-                }
-                const blocks = rows.map((b, idx) =>
-                    `#${idx + 1}（${b.platform} · 人均 RM${formatCents(b.totalCents)} · 发往 ${b.recipient}）\n${b.text}`
-                );
-                await message.reply(`💸 *最近 ${rows.length} 条已确认账单*：\n\n${blocks.join("\n\n---\n\n")}`);
-                return true;
-            }
-
             // 7. Create a reminder
             const parsed = parseWhatsAppRemind(raw);
-            if (!parsed) return false;
+            if (!parsed) {
+                return silentUnmatched ? "silent" : false;
+            }
             if (parsed.error) {
                 await message.reply(REMIND_USAGE);
                 return true;
@@ -265,10 +354,19 @@ export function createWhatsAppCommandSkill({
             const currentNow = now();
             let dueAt;
             let recurrence = null;
-            if (parsed.repeatType === "monthly") {
+            if (parsed.repeatType === "relative") {
+                dueAt = new Date(currentNow.getTime() + parsed.offsetMs);
+            } else if (parsed.repeatType === "dayOffset") {
+                dueAt = new Date(currentNow);
+                dueAt.setDate(dueAt.getDate() + parsed.dayOffset);
+                dueAt.setHours(parsed.time.hours, parsed.time.minutes, 0, 0);
+            } else if (parsed.repeatType === "monthly") {
                 const day = parsed.anchorDay ?? nextOccurrence(parsed.time, currentNow).getDate();
                 dueAt = nextMonthlyOccurrence({ ...parsed.time, day }, currentNow);
                 recurrence = `monthly:${day}`;
+            } else if (parsed.repeatType === "weekly" && parsed.weekday !== undefined) {
+                dueAt = nextWeeklyOccurrence({ ...parsed.time, weekday: parsed.weekday }, currentNow);
+                recurrence = `weekly:${parsed.weekday}`;
             } else {
                 dueAt = nextOccurrence(parsed.time, currentNow);
                 if (parsed.repeatType === "daily" || parsed.repeatType === "weekly") {

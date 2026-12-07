@@ -184,6 +184,7 @@
   <header>
     <h1>🛠️ AI Bot 管理后台</h1>
     <div class="meta">
+      <a href="/bill">💸 水电费模版</a>
       <a href="/status">🩺 状态页</a>
       <button id="refreshBtn" type="button" class="sm">刷新</button>
     </div>
@@ -212,11 +213,11 @@
 const TABS = [
   { id: "settings", label: "⚙️ 模型与总开关" },
   { id: "channels", label: "📢 频道与监听" },
-  { id: "whatsapp", label: "📱 WhatsApp" },
+  { id: "memos", label: "📒 群友印象簿" },
   { id: "prompts", label: "🎭 个性提示词" },
+  { id: "whatsapp", label: "📱 WhatsApp" },
   { id: "messages", label: "💬 对话历史" },
   { id: "reminders", label: "⏰ 定时提醒" },
-  { id: "bills", label: "💸 水电费账单" },
   { id: "gemini", label: "📈 Gemini 调用" },
 ];
 
@@ -229,6 +230,7 @@ const state = {
   msgKey: "",
   msgOffset: 0,
   msgLimit: 40,
+  memoKey: "",
   waPollTimer: null,
   usageDays: 7,
   callsOffset: 0,
@@ -360,7 +362,7 @@ async function renderSettings(container) {
   const tokensInput = h("input", { type: "number", step: "1", min: "1", max: "65536", value: s.max_output_tokens, required: true });
   const historyInput = h("input", { type: "number", step: "1", min: "0", max: "200", value: s.history_limit, required: true });
   const billSplitInput = h("input", { type: "number", step: "1", min: "1", max: "50", value: s.bill_split ?? 2, required: true });
-  const billRecipientInput = h("input", { type: "text", value: s.bill_recipient ?? "", placeholder: "含国家码纯数字，如 60198765432（留空仅草稿）" });
+  const billDefaultsInput = h("input", { type: "text", value: s.bill_defaults ?? "", placeholder: "如：Wi-Fi 100（每月固定项，留空则每次手动输入）" });
   const alertChannelInput = h("input", { type: "text", value: s.alert_channel_id ?? "", placeholder: "Discord 频道 ID（留空则关闭断线告警）" });
 
   const pickerSlot = h("div");
@@ -438,7 +440,7 @@ async function renderSettings(container) {
             max_output_tokens: Number(tokensInput.value),
             history_limit: Number(historyInput.value),
             bill_split: Number(billSplitInput.value),
-            bill_recipient: billRecipientInput.value,
+            bill_defaults: billDefaultsInput.value,
             alert_channel_id: alertChannelInput.value,
           },
         });
@@ -475,12 +477,12 @@ async function renderSettings(container) {
       h("div", { class: "field" },
         h("label", null, "水电费分摊人数 (bill_split)"),
         billSplitInput,
-        h("div", { class: "help" }, "1 到 50，WhatsApp 与 Discord 水电费实时生效。"),
+        h("div", { class: "help" }, "1 到 50，在 WhatsApp、Discord /bill 与 /bill 网页端实时生效。"),
       ),
       h("div", { class: "field" },
-        h("label", null, "WhatsApp 水电费收件人 (bill_recipient)"),
-        billRecipientInput,
-        h("div", { class: "help" }, "确认水电费后发送的目标号码，无需改 .env 重启。"),
+        h("label", null, "水电费默认固定项 (bill_defaults)"),
+        billDefaultsInput,
+        h("div", { class: "help" }, "例如填 Wi-Fi 100，平时只需发「水电费 6.5 25.6」就会自动带上 Wi-Fi 一起生成可复制模版。"),
       ),
       h("div", { class: "field" },
         h("label", null, "WhatsApp 掉线告警 Discord 频道 ID"),
@@ -797,10 +799,13 @@ async function renderMessages(container) {
 }
 
 // --- Tab 5: Reminders ---
+const WEEKDAYS_CN = ["日", "一", "二", "三", "四", "五", "六"];
 function formatRepeat(rec) {
   if (!rec) return null;
   if (rec === "daily") return "每天";
   if (rec === "weekly") return "每周";
+  const w = /^weekly:([0-6])$/.exec(rec);
+  if (w) return `每周${WEEKDAYS_CN[Number(w[1])]}`;
   const m = /^monthly(?::(\d{1,2}))?$/.exec(rec);
   return m ? (m[1] ? `每月 ${m[1]} 号` : "每月") : rec;
 }
@@ -841,38 +846,80 @@ async function renderReminders(container) {
   }));
 }
 
-// --- Tab 6: Bills ---
-async function renderBills(container) {
-  const rows = await api("/bills");
-  if (!rows.length) {
-    container.replaceChildren(h("div", { class: "card empty" }, "暂无已确认保存的水电费账单。"));
-    return;
-  }
-  container.replaceChildren(...rows.map((b) => h("div", { class: "card" },
-    h("div", { class: "row-head" },
-      h("div", null,
-        h("div", { class: "row-title" },
-          `${b.year} 年 ${b.month} 月 · 人均 ${rm(b.totalCents)}`,
-          h("span", { class: "badge" }, b.platform),
-          h("span", { class: "badge" }, `${b.people} 人平摊`),
-        ),
-        h("div", { class: "mono" }, `发往 ${b.recipient} · 保存于 ${clock(b.createdAt)}`),
-      ),
-      h("button", {
-        type: "button",
-        class: "sm danger",
-        onClick: async () => {
-          if (!confirm("确认删除这条账单记录？")) return;
-          try {
-            await api(`/bills/${b.id}`, { method: "DELETE" });
-            toast("已删除账单记录");
-            renderCurrentTab();
-          } catch (err) { toast(err.message, true); }
-        },
-      }, "删除"),
-    ),
-    h("pre", { class: "body" }, b.text),
-  )));
+// --- Tab: Channel Memos ---
+async function renderMemos(container) {
+  const q = new URLSearchParams();
+  if (state.memoKey) q.set("conversationKey", state.memoKey);
+  const data = await api("/memos" + (q.toString() ? "?" + q.toString() : ""));
+
+  const select = h("select", {
+    onChange: (e) => { state.memoKey = e.target.value; renderCurrentTab(); },
+  },
+    h("option", { value: "", selected: state.memoKey === "" }, `全部频道（共 ${data.conversations.reduce((a, b) => a + b.count, 0)} 条印象）`),
+    ...data.conversations.map((c) => h("option", { value: c.key, selected: state.memoKey === c.key }, `${c.key}（${c.count} 条）`)),
+  );
+
+  const toolbar = h("div", { class: "toolbar" },
+    h("button", { type: "button", class: "primary", onClick: () => openAddMemo() }, "+ 添加印象 / 群梗"),
+    select,
+    h("span", { class: "help" }, "群友也可在 Discord 频道里用 /memo add 随时添加；聊天与 /roast 锐评时会自动参考。"),
+  );
+
+  const cards = data.rows.length
+    ? data.rows.map((m) => {
+        const loc = m.channelName ? `#${m.channelName}${m.guildName ? ` · ${m.guildName}` : ""}` : m.conversationKey;
+        return h("div", { class: "card", style: "padding:12px 14px" },
+          h("div", { class: "row-head" },
+            h("div", { class: "row-title", style: "font-size:14px" },
+              h("span", { class: "mono" }, `#${m.id}`),
+              m.targetUserName
+                ? h("span", { class: "badge good" }, `@${m.targetUserName}`)
+                : h("span", { class: "badge" }, "🏷️ 群梗"),
+              h("span", { class: "badge" }, loc),
+              h("span", { class: "help", style: "margin:0" }, clock(m.createdAt)),
+            ),
+            h("button", {
+              type: "button",
+              class: "sm danger",
+              onClick: async () => {
+                try {
+                  await api(`/memos/${m.id}`, { method: "DELETE" });
+                  toast("已删除印象记录");
+                  renderCurrentTab();
+                } catch (err) { toast(err.message, true); }
+              },
+            }, "删除"),
+          ),
+          h("pre", { class: "body" }, m.content),
+        );
+      })
+    : [h("div", { class: "card empty" }, "暂无群友印象或群梗记录。可在 Discord 频道使用 /memo add 添加，或点击上方「+ 添加印象 / 群梗」。")];
+
+  container.replaceChildren(toolbar, ...cards);
+}
+
+function openAddMemo() {
+  const defaultChannel = state.memoKey.replace(/^discord:/, "");
+  const channelIdEl = h("input", { type: "text", value: defaultChannel, placeholder: "Discord 频道纯数字 ID", required: true });
+  const targetNameEl = h("input", { type: "text", placeholder: "群友昵称（留空则作为本频道通用梗）" });
+  const contentEl = h("textarea", { style: "min-height:84px", placeholder: "如：天天喊减肥但半夜必点烧烤，外号烧烤仙人", required: true });
+
+  openModal("添加频道群友印象 / 群梗", [
+    h("div", { class: "field" }, h("label", null, "Discord 频道 ID"), channelIdEl),
+    h("div", { class: "field" }, h("label", null, "关联群友昵称（可选）"), targetNameEl),
+    h("div", { class: "field" }, h("label", null, "印象或群梗内容（240 字内）"), contentEl),
+  ], async () => {
+    await api("/memos", {
+      method: "POST",
+      body: {
+        channelId: channelIdEl.value,
+        targetUserName: targetNameEl.value,
+        content: contentEl.value,
+      },
+    });
+    toast("✅ 已添加群友印象（下一条消息即生效）");
+    renderCurrentTab();
+  });
 }
 
 // --- Tab 8: Gemini usage ---
@@ -1259,11 +1306,11 @@ async function renderCurrentTab() {
   try {
     if (state.tab === "settings") await renderSettings(view);
     else if (state.tab === "channels") await renderChannels(view);
+    else if (state.tab === "memos") await renderMemos(view);
     else if (state.tab === "whatsapp") await renderWhatsApp(view);
     else if (state.tab === "prompts") await renderPrompts(view);
     else if (state.tab === "messages") await renderMessages(view);
     else if (state.tab === "reminders") await renderReminders(view);
-    else if (state.tab === "bills") await renderBills(view);
     else if (state.tab === "gemini") await renderGemini(view);
   } catch (err) {
     view.replaceChildren(h("div", { class: "card empty" }, "❌ 加载失败：" + err.message));

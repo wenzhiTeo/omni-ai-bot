@@ -1,5 +1,5 @@
 /**
- * Pure bill logic: parsing, money maths and formatting. No I/O here.
+ * Pure stateless bill template logic: parsing, money maths and formatting. No I/O or DB here.
  * All money is handled as integer cents so 0.1 + 0.2 problems cannot happen.
  */
 
@@ -12,6 +12,17 @@ const ALIASES = [
     [/^(水|水费|water|air)$/i, "water"],
     [/^(电|电费|electric|electricity|elektrik|tnb)$/i, "electricity"],
 ];
+
+/** True when `rawName` is one of the known utility aliases (Wi-Fi / water / electricity). */
+export function isUtilityAlias(rawName) {
+    const trimmed = String(rawName ?? "").trim();
+    return ALIASES.some(([pattern]) => pattern.test(trimmed));
+}
+
+/** True when `text` is already a generated multi-line bill template (prevents echo re-triggering). */
+export function isGeneratedBillTemplate(text) {
+    return /^水电费\r?\n\d{4}\s*年\s*\d{1,2}\s*月\r?\n[\s\S]*\r?\n总计 RM\d+\.\d{2}$/.test(String(text ?? "").trim());
+}
 
 /** "wifi" / "水" / "TNB" -> "Wi-Fi" / "水费" / "电费"; anything else is kept as typed. */
 export function displayName(name, category) {
@@ -68,32 +79,103 @@ export function extractPeriod(text, now = new Date()) {
     return { period: null, rest: text };
 }
 
+/** Find and remove an inline split override such as "3人" or "3人分". */
+export function extractPeople(text) {
+    const match = text.match(/(?:^|[\s,，;；/])(\d{1,2})\s*人(?:分摊?)?(?=$|[\s,，;；])/);
+    if (!match) return { people: null, rest: text };
+    const count = Number(match[1]);
+    if (count < 1 || count > 50) return { people: null, rest: text };
+    return { people: count, rest: text.replace(match[0], " ") };
+}
+
+/** Find and remove inline exclusions for default items such as "-wifi" / "无wifi" / "不含水". */
+export function extractExclusions(text) {
+    const excluded = [];
+    const re = /(?:^|[\s,，;；])(?:-|不含|无|免)\s*([^\d\s,，;；=:：+-]+)(?=$|[\s,，;；])/g;
+    const rest = text.replace(re, (_, rawName) => {
+        excluded.push(displayName(rawName));
+        return " ";
+    });
+    return { excluded, rest };
+}
+
+/**
+ * Positional shorthand when only bare amounts are typed after "水电费":
+ * - 2 numbers ("6.5 25.6")     -> 水费, 电费
+ * - 3 numbers ("100 6.5 25.6") -> Wi-Fi, 水费, 电费
+ */
+export function parsePositionalAmounts(text) {
+    const tokens = String(text ?? "")
+        .trim()
+        .split(/[\s,，;；+]+/)
+        .filter(Boolean);
+    if (tokens.length !== 2 && tokens.length !== 3) return null;
+
+    const centsList = tokens.map(parseAmount);
+    if (centsList.some((c) => c === null)) return null;
+
+    const names = tokens.length === 2 ? ["水费", "电费"] : ["Wi-Fi", "水费", "电费"];
+    return names.map((name, idx) => ({ name, cents: centsList[idx] }));
+}
+
 /**
  * "wifi 100 水 6.50 电=25.6" -> [{ name: "Wi-Fi", cents: 10000 }, …]
  * `complete` is false when some text was left over that is not an item,
- * so "我今天花了 25 块" is not mistaken for a bill correction.
+ * so "我今天花了 25 块" is not mistaken for a bill item list.
  */
 export function parseItems(text) {
     const itemPattern = /([^\d\s=:：,，;；+]+?)\s*[=:：]?\s*(?:RM\s*)?(\d[\d,]*(?:\.\d{1,2})?)(?![\d.])/gi;
     const items = [];
+    let allUtilityAliases = true;
     for (const [, rawName, rawAmount] of text.matchAll(itemPattern)) {
         const cents = parseAmount(rawAmount);
         if (cents === null || /^rm$/i.test(rawName)) continue;
+        if (!isUtilityAlias(rawName)) allUtilityAliases = false;
         items.push({ name: displayName(rawName), cents });
     }
     const leftover = text.replace(itemPattern, "").replace(/[\s,，;；+]/g, "");
-    return { items, complete: items.length > 0 && leftover === "", leftover };
+    return {
+        items,
+        complete: items.length > 0 && leftover === "",
+        allUtilityAliases: items.length > 0 && allUtilityAliases,
+        leftover,
+    };
 }
 
-/** "水电费 9月 wifi 100 水 6.5" -> { period, items, leftover }, or null when the message is not a bill command. */
+/** "水电费 9月 wifi 100 水 6.5" -> { period, items, leftover, peopleOverride, excluded }, or null when not a bill command. */
 export function parseBillCommand(text, now = new Date()) {
     const trimmed = (text ?? "").trim();
+    if (!trimmed || isGeneratedBillTemplate(trimmed)) return null;
+
     const keyword = BILL_KEYWORDS.find((k) => trimmed.startsWith(k));
     if (!keyword) return null;
 
-    const { period, rest } = extractPeriod(trimmed.slice(keyword.length), now);
-    const { items, leftover } = parseItems(rest);
-    return { period, items, leftover };
+    const afterKeyword = trimmed.slice(keyword.length);
+    const { period, rest: r1 } = extractPeriod(afterKeyword, now);
+    const { people: peopleOverride, rest: r2 } = extractPeople(r1);
+    const { excluded, rest: r3 } = extractExclusions(r2);
+
+    const positional = parsePositionalAmounts(r3);
+    if (positional) {
+        return { period, items: positional, leftover: "", peopleOverride, excluded };
+    }
+
+    const { items, leftover } = parseItems(r3);
+    return { period, items, leftover, peopleOverride, excluded };
+}
+
+/** Parse implicit utility shorthand (e.g. "水 6.5 电 25.6" or "9月 wifi 100 水 6.5") when every item is a known utility alias. */
+export function parseImplicitUtilityInput(text, now = new Date()) {
+    const trimmed = (text ?? "").trim();
+    if (!trimmed || isGeneratedBillTemplate(trimmed)) return null;
+
+    const { period, rest: r1 } = extractPeriod(trimmed, now);
+    const { people: peopleOverride, rest: r2 } = extractPeople(r1);
+    const { excluded, rest: r3 } = extractExclusions(r2);
+    const parsed = parseItems(r3);
+    if (!parsed.complete || !parsed.allUtilityAliases) return null;
+
+    return { period, items: parsed.items, leftover: "", peopleOverride, excluded };
 }
 
 /** Add or replace items by name (case-insensitive). */
@@ -137,4 +219,45 @@ export function formatBill({ period, items, people }) {
     ].join("\n");
 
     return { text, totalCents };
+}
+
+/**
+ * Stateless one-step bill template builder: merges optional default items with user input
+ * and formats a ready-to-copy message. Never touches AI or a database.
+ */
+export function generateBillTemplate({
+    text,
+    allowImplicit = false,
+    defaultPeople = 2,
+    defaultItemsText = "",
+    now = new Date(),
+}) {
+    const command = parseBillCommand(text, now) ?? (allowImplicit ? parseImplicitUtilityInput(text, now) : null);
+    if (!command) return { matched: false };
+
+    const defaultItems = defaultItemsText ? parseItems(defaultItemsText).items : [];
+    let baseItems = [...defaultItems];
+    for (const name of command.excluded ?? []) {
+        baseItems = removeItem(baseItems, name);
+    }
+
+    const items = mergeItems(baseItems, command.items);
+    const people = Math.max(1, Number(command.peopleOverride ?? defaultPeople) || 2);
+    const period = command.period ?? currentPeriod(now);
+
+    if (items.length === 0 || (command.items.length === 0 && (command.excluded?.length ?? 0) === 0)) {
+        return { matched: true, valid: false, leftover: command.leftover, defaultItems, people };
+    }
+
+    const { text: formatted, totalCents } = formatBill({ period, items, people });
+    return {
+        matched: true,
+        valid: true,
+        text: formatted,
+        totalCents,
+        period,
+        items,
+        people,
+        leftover: command.leftover,
+    };
 }

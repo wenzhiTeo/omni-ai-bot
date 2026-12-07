@@ -69,6 +69,8 @@ const config = {
     DISCORD_BILL_USER_IDS: list(process.env.DISCORD_BILL_USER_IDS),
     // How many people share the bills
     BILL_SPLIT: Math.max(1, int(process.env.BILL_SPLIT, 2)),
+    // Optional fixed monthly items merged into every bill template, e.g. "Wi-Fi 100"
+    BILL_DEFAULTS: (process.env.BILL_DEFAULTS ?? "").trim(),
 
     // Web server / admin panel
     ADMIN_PORT: int(process.env.ADMIN_PORT, 3000),

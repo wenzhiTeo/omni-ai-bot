@@ -44,7 +44,8 @@ class CommandHandler {
         }
 
         timestamps.set(userId, now);
-        setTimeout(() => timestamps.delete(userId), cooldownAmount);
+        const timer = setTimeout(() => timestamps.delete(userId), cooldownAmount);
+        timer.unref?.();
         return null;
     }
 
@@ -71,10 +72,11 @@ class CommandHandler {
             if (!command) return;
 
             // Check cooldown
-            const cooldownLeft = this.checkCooldown(interaction.user.id, interaction.commandName);
+            const cooldownLeft = this.checkCooldown(interaction.user.id, interaction.commandName, command.cooldown ?? 3);
             if (cooldownLeft) {
                 await interaction.reply({
-                    content: `⏱️ Please wait ${cooldownLeft} seconds`,
+                    content: `⏱️ 冷却中，请等 ${cooldownLeft} 秒后再试～`,
+                    flags: 64, // Ephemeral
                 });
                 return;
             }
