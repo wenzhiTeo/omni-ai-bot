@@ -14,13 +14,12 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys";
 import pino from "pino";
 import { AttachmentTooLargeError, DEFAULT_MAX_BYTES } from "../../utils/download.js";
-import { BILL_KEYWORDS } from "../../skills/bills/calc.js";
+import { isGeneratedBillTemplate } from "../../skills/bills/calc.js";
 import { WHATSAPP_WELCOME_TEXT } from "../../skills/whatsappCommands/index.js";
 
-/** Every message the bot writes into your own chat starts with this, so it never answers itself. */
+/** Every message the bot writes into your own chat starts with this (except raw copy-paste templates), so it never answers itself. */
 export const BOT_PREFIX = "🤖 ";
-
-const startsWithBillKeyword = (text) => BILL_KEYWORDS.some((keyword) => text.trim().startsWith(keyword));
+const MAX_TRACKED_SENT_IDS = 200;
 
 /** Merges rapid multi-photo self-chat bursts into a single IncomingMessage. */
 export function mergeWhatsAppBatch(items) {
@@ -233,6 +232,7 @@ export class WhatsAppAdapter {
         this.pairingWaiter = null;
         this.repairInProgress = false;
         this.pendingBatches = new Map();
+        this.sentMessageIds = new Set();
         this.reconnectAttempts = 0;
         this.consecutiveConflicts = 0;
         this.connectionSeq = 0;
@@ -463,8 +463,7 @@ export class WhatsAppAdapter {
         const existing = this.pendingBatches.get(chatId);
         const shouldDebounce = debounceMs > 0 && (
             Boolean(existing) ||
-            (incoming.images?.length ?? 0) > 0 ||
-            startsWithBillKeyword(incoming.text ?? "")
+            (incoming.images?.length ?? 0) > 0
         );
 
         if (!shouldDebounce) {
@@ -732,12 +731,13 @@ export class WhatsAppAdapter {
     /** Baileys message -> IncomingMessage (see core/router.js), or null to ignore it. */
     normalize(raw) {
         if (!isOwnSelfChatMessage(raw.key, this.sock?.user)) return null;
+        if (raw.key?.id && this.sentMessageIds.has(raw.key.id)) return null;
 
         const content = normalizeMessageContent(raw.message);
         if (!content) return null;
 
         const text = messageText(content);
-        if (text.startsWith(BOT_PREFIX.trim())) return null;
+        if (text.startsWith(BOT_PREFIX.trim()) || isGeneratedBillTemplate(text)) return null;
 
         const media = content.imageMessage ?? content.documentMessage;
         const mimeType = media?.mimetype ?? "";
@@ -773,13 +773,24 @@ export class WhatsAppAdapter {
             isGroup: false,
             text,
             images,
-            reply: (reply) => this.sendText(chat, BOT_PREFIX + reply),
+            reply: (reply, opts) => this.sendText(chat, opts?.raw ? reply : BOT_PREFIX + reply),
         };
+    }
+
+    trackSentId(id) {
+        if (!id) return;
+        this.sentMessageIds.add(id);
+        if (this.sentMessageIds.size > MAX_TRACKED_SENT_IDS) {
+            const oldest = this.sentMessageIds.values().next().value;
+            this.sentMessageIds.delete(oldest);
+        }
     }
 
     async sendText(jid, text) {
         if (!this.connected) throw new Error("WhatsApp is not connected");
-        return this.sock.sendMessage(jid, { text });
+        const sent = await this.sock.sendMessage(jid, { text });
+        this.trackSentId(sent?.key?.id);
+        return sent;
     }
 
     /** Send to anyone: a phone number with country code ("60123456789") or a full JID. */

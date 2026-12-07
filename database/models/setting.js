@@ -52,6 +52,15 @@ export default (sequelize) => {
                 this.setDataValue("bill_recipient", cleaned || null);
             },
         },
+        bill_defaults: {
+            type: DataTypes.STRING,
+            allowNull: true,
+            defaultValue: null,
+            set(value) {
+                const cleaned = typeof value === "string" ? value.trim() : "";
+                this.setDataValue("bill_defaults", cleaned || null);
+            },
+        },
         alert_channel_id: {
             type: DataTypes.STRING,
             allowNull: true,
@@ -75,6 +84,7 @@ export default (sequelize) => {
         historyLimit,
         billSplit = 2,
         billRecipient = null,
+        billDefaults = null,
         alertChannelId = null,
     }) {
         await this.findOrCreate({
@@ -86,6 +96,7 @@ export default (sequelize) => {
                 history_limit: historyLimit,
                 bill_split: billSplit,
                 bill_recipient: billRecipient || null,
+                bill_defaults: billDefaults || null,
                 alert_channel_id: alertChannelId || null,
             },
         });
@@ -113,6 +124,7 @@ export default (sequelize) => {
             historyLimit: row.history_limit,
             billSplit: row.bill_split ?? 2,
             billRecipient: row.bill_recipient ?? null,
+            billDefaults: row.bill_defaults ?? null,
             alertChannelId: row.alert_channel_id ?? null,
         };
     };

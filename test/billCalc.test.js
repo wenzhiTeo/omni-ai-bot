@@ -1,7 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-    extractPeriod, formatBill, formatCents, mergeItems, parseAmount, parseBillCommand, parseItems, removeItem, shareOf,
+    extractPeriod,
+    formatBill,
+    formatCents,
+    generateBillTemplate,
+    isGeneratedBillTemplate,
+    mergeItems,
+    parseAmount,
+    parseBillCommand,
+    parseItems,
+    removeItem,
+    shareOf,
 } from "../src/skills/bills/calc.js";
 
 const SEPT = new Date(2026, 8, 20);
@@ -79,4 +89,50 @@ test("merge replaces by name, remove accepts aliases", () => {
         { name: "Wi-Fi", cents: 10000 }, { name: "电费", cents: 3000 }, { name: "水费", cents: 650 },
     ]);
     assert.deepEqual(removeItem(items, "电"), [{ name: "Wi-Fi", cents: 10000 }]);
+});
+
+test("positional shorthand, default fixed items, inline split count, exclusions, and echo detection", () => {
+    // 2 positional numbers + fixed Wi-Fi default -> full 3-line template
+    const twoNum = generateBillTemplate({
+        text: "水电费 9月 6.5 25.6",
+        defaultPeople: 2,
+        defaultItemsText: "Wi-Fi 100",
+        now: SEPT,
+    });
+    assert.equal(twoNum.valid, true);
+    assert.equal(twoNum.text, [
+        "水电费",
+        "2026 年 9 月",
+        "Wi-Fi = 100.00 / 2 = 50.00",
+        "水费 = 6.50 / 2 = 3.25",
+        "电费 = 25.60 / 2 = 12.80",
+        "总计 RM66.05",
+    ].join("\n"));
+    assert.equal(isGeneratedBillTemplate(twoNum.text), true);
+    assert.equal(parseBillCommand(twoNum.text, SEPT), null, "generated template must never re-parse as a command");
+
+    // 3 positional numbers override Wi-Fi default; inline "3人" overrides split count
+    const threeNum = generateBillTemplate({
+        text: "水电费 3人 120 6 24",
+        defaultPeople: 2,
+        defaultItemsText: "Wi-Fi 100",
+        now: SEPT,
+    });
+    assert.equal(threeNum.people, 3);
+    assert.match(threeNum.text, /Wi-Fi = 120\.00 \/ 3 = 40\.00/);
+    assert.match(threeNum.text, /总计 RM50\.00/);
+
+    // Inline exclusion "-wifi" omits a configured default item for that month
+    const excluded = generateBillTemplate({
+        text: "水电费 -wifi 水 10 电 20",
+        defaultPeople: 2,
+        defaultItemsText: "Wi-Fi 100",
+        now: SEPT,
+    });
+    assert.doesNotMatch(excluded.text, /Wi-Fi/);
+    assert.match(excluded.text, /总计 RM15\.00/);
+
+    // Implicit utility shorthand works only when allowImplicit=true and all items are utility aliases
+    assert.equal(generateBillTemplate({ text: "水 6.5 电 25.6", allowImplicit: true, defaultItemsText: "Wi-Fi 100", now: SEPT }).valid, true);
+    assert.equal(generateBillTemplate({ text: "早饭 12", allowImplicit: true, now: SEPT }).matched, false);
 });

@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
     parseClockTime,
+    parseWeekday,
     nextOccurrence,
+    nextWeeklyOccurrence,
     nextMonthlyOccurrence,
     nextRecurrence,
     formatRecurrence,
@@ -109,4 +111,35 @@ test("recurring reminders reschedule cleanly (daily, weekly, monthly clamping wi
     const remaining = await service.list("discord", "u1");
     assert.equal(remaining.length, 1);
     assert.deepEqual(remaining[0].dueAt, new Date(2026, 1, 15, 10, 0, 0));
+});
+
+test("weekly:weekday reminders compute exact calendar dates and removeByIndex deletes single entry", async () => {
+    // 2026-12-07 is Monday (getDay() === 1)
+    const monMorning = new Date(2026, 11, 7, 9, 0, 0);
+    assert.equal(monMorning.getDay(), 1);
+    assert.equal(parseWeekday("每周三"), 3);
+    assert.equal(parseWeekday("周日"), 0);
+    assert.equal(formatRecurrence("weekly:3"), "每周三");
+    assert.equal(formatRecurrence("weekly:0"), "每周日");
+
+    // Same Monday ahead of clock -> today; behind clock -> next Monday (+7 days)
+    assert.deepEqual(nextWeeklyOccurrence({ hours: 10, minutes: 30, weekday: 1 }, monMorning), new Date(2026, 11, 7, 10, 30, 0));
+    assert.deepEqual(nextWeeklyOccurrence({ hours: 8, minutes: 0, weekday: 1 }, monMorning), new Date(2026, 11, 14, 8, 0, 0));
+
+    // Wednesday of the same week -> 2026-12-09; Sunday -> 2026-12-13
+    const wed = nextWeeklyOccurrence({ hours: 20, minutes: 0, weekday: 3 }, monMorning);
+    assert.deepEqual(wed, new Date(2026, 11, 9, 20, 0, 0));
+    assert.deepEqual(nextWeeklyOccurrence({ hours: 20, minutes: 0, weekday: 0 }, monMorning), new Date(2026, 11, 13, 20, 0, 0));
+    assert.deepEqual(nextRecurrence(wed, "weekly:3", wed), new Date(2026, 11, 16, 20, 0, 0));
+
+    // removeByIndex removes exact 1-based item for that user only
+    const { Reminder } = await createTestDb();
+    const service = new ReminderService({ Reminder, adapters: new Map(), logger: silentLogger });
+    await service.create({ platform: "whatsapp", conversationId: "me", userId: "me", text: "first", dueAt: new Date(2026, 11, 7, 11, 0) });
+    await service.create({ platform: "whatsapp", conversationId: "me", userId: "me", text: "second", dueAt: new Date(2026, 11, 7, 12, 0) });
+
+    assert.equal(await service.removeByIndex("whatsapp", "me", 99), null);
+    const removed = await service.removeByIndex("whatsapp", "me", 1);
+    assert.equal(removed.text, "first");
+    assert.deepEqual((await service.list("whatsapp", "me")).map((r) => r.text), ["second"]);
 });

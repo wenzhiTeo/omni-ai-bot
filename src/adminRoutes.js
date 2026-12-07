@@ -45,6 +45,7 @@ const normalizeDiscordChannelKey = (raw) => {
  */
 export function adminRoutes({
     models,
+    memoService,
     listModels,
     geminiUsage,
     whatsapp,
@@ -53,7 +54,7 @@ export function adminRoutes({
     onPauseAmbient,
     onPauseAllAmbient,
 }) {
-    const { Setting, ChannelPersonality, Prompt, Message, Reminder, Bill } = models;
+    const { Setting, ChannelPersonality, ChannelMemo, Prompt, Message, Reminder, Bill } = models;
     const router = express.Router();
 
     router.get("/", (req, res) => {
@@ -137,6 +138,10 @@ export function adminRoutes({
         if (req.body.bill_recipient !== undefined) {
             const val = String(req.body.bill_recipient ?? "").trim();
             patch.bill_recipient = val || null;
+        }
+        if (req.body.bill_defaults !== undefined) {
+            const val = String(req.body.bill_defaults ?? "").trim();
+            patch.bill_defaults = val || null;
         }
         if (req.body.alert_channel_id !== undefined) {
             const raw = String(req.body.alert_channel_id ?? "").trim().replace(/^discord:/i, "");
@@ -410,7 +415,80 @@ export function adminRoutes({
         res.json({ deleted: true });
     }));
 
-    // --- Bills ---
+    // --- ChannelMemos (per-channel Discord member impressions & inside jokes) ---
+    api.get("/memos", asyncRoute(async (req, res) => {
+        if (!ChannelMemo) return res.json({ conversations: [], rows: [] });
+        const conversationKey = typeof req.query.conversationKey === "string" ? req.query.conversationKey.trim() : "";
+        const where = conversationKey ? { conversationKey } : {};
+        const [rows, grouped] = await Promise.all([
+            ChannelMemo.findAll({ where, order: [["id", "DESC"]] }),
+            ChannelMemo.findAll({
+                attributes: [
+                    "conversationKey",
+                    [ChannelMemo.sequelize.fn("COUNT", ChannelMemo.sequelize.col("id")), "count"],
+                ],
+                group: ["conversationKey"],
+                order: [["conversationKey", "ASC"]],
+                raw: true,
+            }),
+        ]);
+
+        const metaCache = new Map();
+        const resolveMeta = async (key) => {
+            if (!resolveChannelMeta) return null;
+            const channelId = channelIdFromKey(key);
+            if (!channelId) return null;
+            if (!metaCache.has(channelId)) {
+                metaCache.set(channelId, await Promise.resolve(resolveChannelMeta(channelId)).catch(() => null));
+            }
+            return metaCache.get(channelId);
+        };
+
+        const enrichedRows = await Promise.all(rows.map(async (row) => {
+            const plain = row.toJSON();
+            const meta = await resolveMeta(plain.conversationKey);
+            return meta ? { ...plain, channelName: meta.channelName ?? null, guildName: meta.guildName ?? null } : plain;
+        }));
+
+        res.json({
+            conversations: grouped.map((g) => ({ key: g.conversationKey, count: Number(g.count) })),
+            rows: enrichedRows,
+        });
+    }));
+
+    api.post("/memos", asyncRoute(async (req, res) => {
+        if (!ChannelMemo) return res.status(501).json({ error: "未初始化 ChannelMemo 模型" });
+        const conversationKey = normalizeDiscordChannelKey(req.body.channelId ?? req.body.conversationKey);
+        if (!conversationKey) {
+            return res.status(400).json({ error: "请输入有效的 Discord 频道 ID（纯数字）" });
+        }
+        const content = String(req.body.content ?? "").replace(/\s+/g, " ").trim().slice(0, 240);
+        if (!content) return res.status(400).json({ error: "印象或群梗内容不能为空" });
+        const targetUserName = String(req.body.targetUserName ?? "").replace(/\s+/g, " ").trim().slice(0, 60) || null;
+
+        const created = await ChannelMemo.create({
+            conversationKey,
+            targetUserName,
+            content,
+            authorName: "admin",
+        });
+        memoService?.invalidate?.(conversationKey);
+        res.status(201).json(created);
+    }));
+
+    api.delete("/memos/:id", asyncRoute(async (req, res) => {
+        if (!ChannelMemo) return res.status(501).json({ error: "未初始化 ChannelMemo 模型" });
+        const id = parseId(req.params.id);
+        if (!id) return res.status(400).json({ error: "无效的 ID" });
+        const row = await ChannelMemo.findByPk(id);
+        if (!row) return res.status(404).json({ error: "印象记录不存在" });
+        const key = row.conversationKey;
+        await row.destroy();
+        memoService?.invalidate?.(key);
+        res.json({ deleted: true });
+    }));
+
+    // --- Bills (legacy read/delete API kept for backward compatibility) ---
     api.get("/bills", asyncRoute(async (req, res) => {
         const rows = await Bill.findAll({ order: [["createdAt", "DESC"], ["id", "DESC"]] });
         res.json(rows);

@@ -17,6 +17,7 @@ test("seedDefaults creates the row once and never overwrites admin edits", async
         historyLimit: 20,
         billSplit: 2,
         billRecipient: null,
+        billDefaults: null,
         alertChannelId: null,
     });
 

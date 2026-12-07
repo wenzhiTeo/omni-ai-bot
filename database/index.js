@@ -6,6 +6,7 @@ import ReminderModel from "./models/reminder.js";
 import BillModel from "./models/bill.js";
 import SettingModel from "./models/setting.js";
 import ChannelPersonalityModel from "./models/channelPersonality.js";
+import ChannelMemoModel from "./models/channelMemo.js";
 import GeminiCallModel from "./models/geminiCall.js";
 import GeminiUsageDailyModel from "./models/geminiUsageDaily.js";
 
@@ -21,6 +22,7 @@ const Reminder = ReminderModel(sequelize);
 const Bill = BillModel(sequelize);
 const Setting = SettingModel(sequelize);
 const ChannelPersonality = ChannelPersonalityModel(sequelize);
+const ChannelMemo = ChannelMemoModel(sequelize);
 const GeminiCall = GeminiCallModel(sequelize);
 const GeminiUsageDaily = GeminiUsageDailyModel(sequelize);
 
@@ -43,6 +45,7 @@ async function initializeDatabase() {
     await ensureColumn("settings", "ambient_listening_enabled", "TINYINT(1) NOT NULL DEFAULT 1");
     const addedBillSplit = await ensureColumn("settings", "bill_split", "INTEGER NOT NULL DEFAULT 2");
     const addedBillRecipient = await ensureColumn("settings", "bill_recipient", "VARCHAR(255)");
+    const addedBillDefaults = await ensureColumn("settings", "bill_defaults", "VARCHAR(255)");
     const addedAlertChannel = await ensureColumn("settings", "alert_channel_id", "VARCHAR(255)");
     await ensureColumn("channel_personalities", "ambient_enabled", "TINYINT(1) NOT NULL DEFAULT 0");
     await ensureColumn("reminders", "recurrence", "VARCHAR(32)");
@@ -54,15 +57,17 @@ async function initializeDatabase() {
         historyLimit: config.HISTORY_LIMIT,
         billSplit: config.BILL_SPLIT,
         billRecipient: config.BILL_RECIPIENT || null,
+        billDefaults: config.BILL_DEFAULTS || null,
         alertChannelId: config.DISCORD_ALERT_CHANNEL_ID || null,
     });
     // One-time backfill when upgrading an existing database with newly added settings columns
-    if (addedBillSplit || addedBillRecipient || addedAlertChannel) {
+    if (addedBillSplit || addedBillRecipient || addedBillDefaults || addedAlertChannel) {
         const row = await Setting.findByPk(1);
         if (row) {
             const patch = {};
             if (addedBillSplit) patch.bill_split = config.BILL_SPLIT;
             if (addedBillRecipient && config.BILL_RECIPIENT) patch.bill_recipient = config.BILL_RECIPIENT;
+            if (addedBillDefaults && config.BILL_DEFAULTS) patch.bill_defaults = config.BILL_DEFAULTS;
             if (addedAlertChannel && config.DISCORD_ALERT_CHANNEL_ID) patch.alert_channel_id = config.DISCORD_ALERT_CHANNEL_ID;
             if (Object.keys(patch).length > 0) await row.update(patch);
         }
@@ -70,4 +75,4 @@ async function initializeDatabase() {
     console.log("✅ Database ready");
 }
 
-export { sequelize, Prompt, Message, Reminder, Bill, Setting, ChannelPersonality, GeminiCall, GeminiUsageDaily, initializeDatabase };
+export { sequelize, Prompt, Message, Reminder, Bill, Setting, ChannelPersonality, ChannelMemo, GeminiCall, GeminiUsageDaily, initializeDatabase };

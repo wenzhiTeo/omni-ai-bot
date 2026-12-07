@@ -1,9 +1,10 @@
 import config from "./src/config/index.js";
-import { sequelize, Prompt, Message, Reminder, Bill, Setting, ChannelPersonality, GeminiCall, GeminiUsageDaily, initializeDatabase } from "./database/index.js";
+import { sequelize, Prompt, Message, Reminder, Bill, Setting, ChannelPersonality, ChannelMemo, GeminiCall, GeminiUsageDaily, initializeDatabase } from "./database/index.js";
 import { GeminiService } from "./src/services/gemini.js";
 import { createGeminiUsageRecorder, createGeminiUsageQueries } from "./src/services/geminiUsage.js";
 import { ReminderService } from "./src/services/reminder.js";
 import { createPersonalityService } from "./src/services/personality.js";
+import { createMemoService } from "./src/services/memo.js";
 import { createConversationStore } from "./src/core/conversationStore.js";
 import { createRouter } from "./src/core/router.js";
 import { DiscordAdapter } from "./src/adapters/discord/index.js";
@@ -68,7 +69,15 @@ const personalityService = createPersonalityService({
 });
 await personalityService.hydrate();
 
-const getSystemPrompt = (key) => personalityService.getSystemPrompt(key);
+const memoService = createMemoService({ ChannelMemo });
+
+const getSystemPrompt = async (key) => {
+    const [base, memoBlock] = await Promise.all([
+        personalityService.getSystemPrompt(key),
+        memoService.getPromptBlock(key),
+    ]);
+    return [base, memoBlock].filter(Boolean).join("\n\n");
+};
 const isPersonalityConfigured = async (key) =>
     !key.startsWith("discord:") || Boolean(await personalityService.getChannelPersonality(key));
 const canListenAmbient = async (key) =>
@@ -88,42 +97,34 @@ const getStatus = createStatusCollector({
     databasePath: config.DATABASE_PATH,
 });
 
+const getBillConfig = async () => {
+    const s = await getSettings();
+    return {
+        people: s?.billSplit ?? config.BILL_SPLIT,
+        defaultItemsText: s?.billDefaults ?? config.BILL_DEFAULTS ?? "",
+    };
+};
+
 const skills = [
+    createBillSkill({
+        people: config.BILL_SPLIT,
+        defaultItemsText: config.BILL_DEFAULTS,
+        allowImplicit: true,
+        getConfig: getBillConfig,
+        platforms: ["whatsapp"],
+    }),
     createWhatsAppCommandSkill({
         reminderService,
         conversationStore: store,
         getStatus,
-        Bill,
+        silentUnmatched: true,
         platforms: ["whatsapp"],
     }),
     createBillSkill({
-        ai,
-        Bill,
-        adapters,
-        recipient: config.BILL_RECIPIENT,
-        people: config.BILL_SPLIT,
-        getConfig: async () => {
-            const s = await getSettings();
-            return {
-                people: s?.billSplit ?? config.BILL_SPLIT,
-                recipient: s?.billRecipient ?? config.BILL_RECIPIENT,
-            };
-        },
-        // Sending to a WhatsApp contact must only be triggered from your own WhatsApp
-        platforms: ["whatsapp"],
-    }),
-    createBillSkill({
-        ai,
-        Bill,
-        adapters,
-        recipient: config.DISCORD_BILL_CHANNEL_ID,
-        fallbackToCurrentChannel: true,
         allowedUsers: config.DISCORD_BILL_USER_IDS,
         people: config.BILL_SPLIT,
-        getConfig: async () => {
-            const s = await getSettings();
-            return { people: s?.billSplit ?? config.BILL_SPLIT };
-        },
+        defaultItemsText: config.BILL_DEFAULTS,
+        getConfig: getBillConfig,
         platforms: ["discord"],
     }),
 ];
@@ -154,6 +155,9 @@ const services = {
     reminderService,
     conversationStore: store,
     personalityService,
+    memoService,
+    getSystemPrompt,
+    getBillConfig,
     onPauseAmbient,
     getStatus,
 };
@@ -183,7 +187,8 @@ if (adapters.size === 0) {
 }
 
 const server = startServer({
-    models: { Prompt, Message, Reminder, Bill, Setting, ChannelPersonality },
+    models: { Prompt, Message, Reminder, Bill, Setting, ChannelPersonality, ChannelMemo },
+    memoService,
     listModels: () => ai.listModels(),
     geminiUsage: {
         recorder: geminiUsage,

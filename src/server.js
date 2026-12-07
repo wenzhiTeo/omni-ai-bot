@@ -83,6 +83,28 @@ export function adminGuard({
 }
 
 const STATUS_PAGE = fileURLToPath(new URL("./web/status.html", import.meta.url));
+const BILL_PAGE = fileURLToPath(new URL("./web/bill.html", import.meta.url));
+
+/**
+ * GET /bill (lightweight copy-paste bill template generator) and GET /bill/config.json.
+ */
+export function billRoutes({ getBillConfig, guard } = {}) {
+    const router = express.Router();
+    const middleware = guard ? [guard] : [];
+    router.get("/bill", ...middleware, (req, res) => res.sendFile(BILL_PAGE));
+    router.get("/bill/config.json", ...middleware, async (req, res, next) => {
+        try {
+            const cfg = (await getBillConfig?.()) ?? { people: config.BILL_SPLIT, defaults: config.BILL_DEFAULTS || "" };
+            res.set("Cache-Control", "no-store").json({
+                people: cfg.people ?? 2,
+                defaults: cfg.defaults ?? "",
+            });
+        } catch (error) {
+            next(error);
+        }
+    });
+    return router;
+}
 
 /**
  * GET / and GET /status (the status page) plus GET /status.json (what it polls).
@@ -124,6 +146,7 @@ export function statusRoutes({ getStatus, guard }) {
 export default function startServer({
     routes = [],
     models,
+    memoService,
     listModels,
     geminiUsage,
     whatsapp,
@@ -143,12 +166,25 @@ export default function startServer({
     for (const { path, router } of routes) app.use(path, router);
 
     const guard = adminGuard({ user: config.ADMIN_USER, password: config.ADMIN_PASSWORD });
+    app.use(billRoutes({
+        getBillConfig: models?.Setting
+            ? async () => {
+                const s = await models.Setting.current();
+                return {
+                    people: s?.billSplit ?? config.BILL_SPLIT,
+                    defaults: s?.billDefaults ?? config.BILL_DEFAULTS ?? "",
+                };
+            }
+            : undefined,
+        guard: config.STATUS_REQUIRE_AUTH ? guard : undefined,
+    }));
     if (getStatus) {
         app.use(statusRoutes({ getStatus, guard: config.STATUS_REQUIRE_AUTH ? guard : undefined }));
     }
     if (models) {
         app.use("/admin", guard, adminRoutes({
             models,
+            memoService,
             listModels,
             geminiUsage,
             whatsapp,

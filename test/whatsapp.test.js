@@ -76,17 +76,27 @@ test("normalize ignores other chats, the bot's own replies, and empty or unsuppo
     assert.equal(a.normalize(own(null)), null);
 });
 
-test("replies in your own chat are prefixed so the bot never answers itself", async () => {
+test("replies in your own chat are prefixed unless raw:true, and sent IDs / bill templates never self-echo", async () => {
     const a = adapter();
     const sent = [];
     a.connected = true;
-    a.sock.sendMessage = async (jid, content) => { sent.push({ jid, content }); };
+    a.sock.sendMessage = async (jid, content) => {
+        sent.push({ jid, content });
+        return { key: { id: `SENT_${sent.length}` } };
+    };
     await a.normalize(own({ conversation: "hi" })).reply("hello");
+    const rawBill = "水电费\n2026 年 9 月\n水费 = 6.50 / 2 = 3.25\n总计 RM3.25";
+    await a.normalize(own({ conversation: "水电费 水 6.5" })).reply(rawBill, { raw: true });
     await a.send("60111111111", "bill");
     assert.deepEqual(sent, [
         { jid: "60123456789@s.whatsapp.net", content: { text: "🤖 hello" } },
+        { jid: "60123456789@s.whatsapp.net", content: { text: rawBill } },
         { jid: "60111111111@s.whatsapp.net", content: { text: "bill" } },
     ]);
+
+    // Echo protection: both tracked sent message IDs and raw bill templates are ignored by normalize()
+    assert.equal(a.normalize({ key: { fromMe: true, remoteJid: "60123456789@s.whatsapp.net", id: "SENT_2" }, message: { conversation: "anything" } }), null);
+    assert.equal(a.normalize(own({ conversation: rawBill })), null);
 });
 
 test("history sync allows INITIAL_BOOTSTRAP for LID mappings while skipping old chats", () => {

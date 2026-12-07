@@ -4,12 +4,12 @@ A Discord bot powered by Google Gemini AI with intelligent conversation, schedul
 
 ## 🎯 Key Features
 
-- **🤖 AI Chat**: Natural conversations using Google Gemini, with optional human-like ambient group participation and DMs on Discord
-- **🎭 Per-Channel Personality & Whitelist Listening**: Passive group listening is default-deny (`@mention` still works everywhere); set a channel persona via `/personality`, then whitelist it via admin `/listen on` or `/admin`
-- **📷 Image & PDF Analysis**: Upload images or PDFs for AI analysis, with burst multi-photo coalescing
-- **💸 Utility Bills (WhatsApp & Discord)**: Split monthly bills from text, photos, or PDFs (WhatsApp sends to `BILL_RECIPIENT`; Discord posts to the current or configured channel)
-- **⏰ One-off & Recurring Reminders**: Schedule one-time, daily, weekly, or monthly (by day-of-month) reminders
-- **🛠️ Lightweight Web Admin**: Zero-dependency built-in panel (model/bill/alert settings, on-demand Gemini model fetcher, WhatsApp quick reconnect & pairing, channel whitelist with resolved Discord names, one-click SQLite backup export)
+- **🤖 Fun Discord Group Companion**: Custom per-channel souls (`/personality`), whitelisted ambient participation (`/listen`), **reply-quote context awareness**, and **live Emoji Reactions (`[REACT:😂]`)**
+- **📒 Member Impressions & Group Fun Commands**: `/memo` inside-joke & member impression book, `/tldr` in-character channel catch-up summaries, and `/roast` playful member roasts / profiles / praise
+- **💸 Stateless Copy-Paste Bill Templates**: Zero DB, zero AI tokens — enter amounts (`水电费 6.5 25.6` with optional monthly fixed defaults like `Wi-Fi 100`) and get a clean, unprefixed template ready to copy; also available via Discord `/bill` and the `/bill` web calculator
+- **📱 Silent-by-Default WhatsApp Toolkit**: Protects your "Message yourself" memo chat from unsolicited chatter and token burn; wake AI on demand with `.` or `ai `
+- **⏰ Natural & Recurring Reminders**: Countdown (`20分钟后`), daily, weekly-by-weekday (`每周三`), and monthly reminders with single-item deletion
+- **🛠️ Lightweight Web Admin**: Zero-dependency built-in panel (model/failover usage stats, bill defaults, channel whitelist, channel memos, WhatsApp quick reconnect & pairing, one-click SQLite backup export)
 
 ## 🚀 Quick Start
 
@@ -56,7 +56,8 @@ A Discord bot powered by Google Gemini AI with intelligent conversation, schedul
    
    **Available URLs:**
    - Admin panel: `http://localhost:3000/admin` (local-only until `ADMIN_PASSWORD` is set)
-   - Status page: `http://localhost:3000/status` (same access rule as the admin panel)
+   - Bill template calculator: `http://localhost:3000/bill`
+   - Status page: `http://localhost:3000/status`
    - Health check: `http://localhost:3000/health`
 
 ## 📖 Usage
@@ -71,14 +72,18 @@ A Discord bot powered by Google Gemini AI with intelligent conversation, schedul
 
 #### 🔧 Slash Commands
 ```
-/help                    # Show all available commands
-/ping                    # Check bot latency and status
-/remind                  # Set a reminder for specific time
+/help                    # Show all available commands and features
+/personality             # Pick Top 3 presets or craft a custom AI soul for this channel
+/listen on|off|status    # Whitelist (`on`, managers only), pause (`off`), or check (`status`) passive group listening
+/memo add|list|remove    # Manage channel member impressions and inside jokes
+/tldr [count]            # Summarize the last 10-100 channel messages in character
+/roast user [mode]       # Playfully roast, profile, or praise a member based on recent chatter & memos
+/bill                    # Privately generate a clean copy-paste utility bill template
+/remind                  # Set a one-off or recurring reminder
 /reminders               # List all your active reminders
 /clear-reminders         # Clear all your active reminders
 /reset                   # Clear the bot's memory of this channel
-/personality             # Pick Top 3 presets or craft a custom AI soul for this channel (passive listening stays off by default)
-/listen on|off|status    # Whitelist (`on`, managers only), pause (`off`), or check (`status`) passive group listening
+/ping                    # Check bot latency and status
 /status                  # Bot & server status, only you see it (server managers only)
 ```
 
@@ -90,18 +95,23 @@ Use the `/remind` command with time in HHMM format:
 /remind time:2000 message:Call mom
 ```
 
-### WhatsApp: utility bills
+### WhatsApp: Stateless Bill Template & Silent Toolkit
 
-The bot links to your own WhatsApp number as a device (like WhatsApp Web) and only
-listens to your **"Message yourself"** chat. It never reacts to anyone else's messages.
-Its replies there start with 🤖.
+The bot links to your own WhatsApp number as a device and only listens to your **"Message yourself"** chat. Ordinary notes, links, and photos stay **completely silent** (zero token usage).
+
+Type your utility amounts and get a **clean, unprefixed message** ready to copy-paste (zero DB writes, zero AI calls):
 
 ```
 水电费 9月 wifi 100 水 6.50 电 25.6
 ```
 
-You can also send photos or PDFs of the bills with the caption `水电费`; Gemini reads the
-amounts and the code does the maths. You get a draft first:
+With fixed monthly items configured in `/admin` (e.g. `Wi-Fi 100`), just enter Water + Electricity:
+
+```
+水电费 6.5 25.6
+```
+
+Returns the exact ready-to-copy block:
 
 ```
 水电费
@@ -112,20 +122,14 @@ Wi-Fi = 100.00 / 2 = 50.00
 总计 RM66.05
 ```
 
-While the draft is open: `电 25.60` changes a line, `删 电` removes one, more photos add
-lines (multi-photo bursts are automatically merged), `确认` sends it to `BILL_RECIPIENT`, `取消` drops it. Drafts expire after 6 hours.
-Anything else is normal AI chat. Sent bills are stored in the `bills` table.
-
 #### 💡 WhatsApp Quick Commands (in "Message yourself")
-- `帮助` / `菜单` / `help` / `/help` / `?`: Show the full feature & command cheatsheet (also sent automatically once after linking a new device)
-- `状态` / `/status`: Check platform connections, model, and server health
-- `重置` / `清空记忆` / `/reset`: Clear conversation memory
-- `提醒 1430 拿快递` / `提醒 每月5号 2000 算水电费`: Set one-off or recurring (`每天`/`每周`/`每月N号`) reminders (`提醒列表`, `清空提醒`)
-- `最近账单` / `/bills`: View the 3 most recent confirmed bills
+- `帮助` / `?`: Show the concise toolkit cheatsheet
+- `水电费 6.5 25.6` / `水 6.5 电 25.6`: Generate a clean copy-paste bill template immediately
+- `提醒 20分钟后 关火` / `提醒 每周三 2000 倒垃圾` / `提醒 每月5号 2000 算水电费`: Local reminders (`提醒列表`, `删提醒 1`, `清空提醒`)
+- `. <question>` / `ai <question>`: Wake Gemini AI on demand
+- `状态` / `重置`: Server health summary or clear AI chat memory
 
-> Uses [Baileys](https://github.com/WhiskeySockets/Baileys), an unofficial WhatsApp Web
-> client. This is against WhatsApp's terms and the number could be banned; keep usage
-> personal and low-volume. Bill photos are sent to Gemini.
+> Uses [Baileys](https://github.com/WhiskeySockets/Baileys), an unofficial WhatsApp Web client; keep usage personal and low-volume, or use `/bill` on the web or Discord anytime.
 
 ### Admin Panel
 

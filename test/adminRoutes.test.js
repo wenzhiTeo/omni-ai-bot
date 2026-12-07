@@ -275,15 +275,35 @@ test("admin API updates bill/alert settings, enriches Discord channel names, and
     });
     assert.equal(badAlert.status, 400);
 
-    // Update bill_split, bill_recipient, and alert_channel_id
+    // Update bill_split, bill_defaults, bill_recipient, and alert_channel_id
     const updated = await (await fetch(`${base}/admin/api/settings`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bill_split: 3, bill_recipient: "60198765432", alert_channel_id: "1420345550582317088" }),
+        body: JSON.stringify({
+            bill_split: 3,
+            bill_defaults: "Wi-Fi 100",
+            bill_recipient: "60198765432",
+            alert_channel_id: "1420345550582317088",
+        }),
     })).json();
     assert.equal(updated.bill_split, 3);
+    assert.equal(updated.bill_defaults, "Wi-Fi 100");
     assert.equal(updated.bill_recipient, "60198765432");
     assert.equal(updated.alert_channel_id, "1420345550582317088");
+
+    // Memos API: create, list with enriched channel names, and delete
+    const memoCreated = await fetch(`${base}/admin/api/memos`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channelId: "1420345550582317088", targetUserName: "阿明", content: "烧烤仙人" }),
+    });
+    assert.equal(memoCreated.status, 201);
+    const memoRow = await memoCreated.json();
+    const memoList = await (await fetch(`${base}/admin/api/memos?conversationKey=discord:1420345550582317088`)).json();
+    assert.equal(memoList.rows.length, 1);
+    assert.equal(memoList.rows[0].channelName, "日常闲聊");
+    assert.equal(memoList.rows[0].targetUserName, "阿明");
+    assert.equal((await fetch(`${base}/admin/api/memos/${memoRow.id}`, { method: "DELETE" })).status, 200);
 
     // Channels include resolved Discord channelName + guildName
     await models.ChannelPersonality.create({

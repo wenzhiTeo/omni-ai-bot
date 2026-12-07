@@ -4,11 +4,8 @@ import CommandHandler from "./commandHandler.js";
 import { buildOnboardingPayload, findOnboardingChannel } from "./personalityFlow.js";
 import { splitMessage } from "../../utils/text.js";
 import { AttachmentTooLargeError, DEFAULT_MAX_BYTES, downloadBuffer } from "../../utils/download.js";
-import { BILL_KEYWORDS } from "../../skills/bills/calc.js";
 
 const SUPPORTED_ATTACHMENT = /^(image\/(jpe?g|png|gif|webp)|application\/pdf)/i;
-
-const startsWithBillKeyword = (text) => BILL_KEYWORDS.some((keyword) => text.trim().startsWith(keyword));
 
 /**
  * Merges a burst of rapid messages from one channel into a single IncomingMessage,
@@ -40,9 +37,11 @@ export function mergeDiscordBatch(items) {
         direct,
         addressedToOthers: !direct && items.every((item) => item.addressedToOthers),
         prefixedText: multiSpeaker,
+        replyTo: directItem.replyTo ?? items.find((item) => item.replyTo)?.replyTo ?? null,
         text: lines.join("\n"),
         images: items.flatMap((item) => item.images ?? []),
         typing: last.typing,
+        react: directItem.react ?? last.react,
         reply: last.reply,
     };
 }
@@ -181,7 +180,8 @@ export class DiscordAdapter {
                     // Sync live DB toggles so edits made in /admin take effect immediately without restart
                     listeningState = await this.services.personalityService.getListeningState(`discord:${message.channel.id}`);
                 }
-                const incoming = this.normalize(message);
+                const referencedMessage = await this.resolveReferencedMessage(message);
+                const incoming = this.normalize(message, { referencedMessage });
                 if (!incoming) return;
                 if (!incoming.direct && listeningState && !listeningState.effectiveAmbientEnabled) return;
                 this.dispatch(incoming, onMessage);
@@ -189,6 +189,31 @@ export class DiscordAdapter {
                 console.error("❌ Failed to process Discord message:", error);
             }
         });
+    }
+
+    /** Resolves a replied-to Discord message from cache first, falling back to fetchReference when needed. */
+    async resolveReferencedMessage(message) {
+        if (!message || message.author?.bot || message.system) return null;
+        if (this.config.BLACKLISTED_CHANNEL_IDS.includes(message.channel?.id)) return null;
+        const refId = message.reference?.messageId;
+        if (!refId) return message.referencedMessage ?? null;
+        const cached = message.referencedMessage ?? message.channel?.messages?.cache?.get?.(refId);
+        if (cached) return cached;
+
+        // Skip network fetch in non-ambient guild channels when clearly replying to another human without @bot
+        const isGroup = Boolean(message.inGuild?.());
+        const botId = this.client?.user?.id;
+        const mentionedBot = Boolean(botId && message.mentions?.has?.(this.client.user));
+        const repliedUser = message.mentions?.repliedUser;
+        const ambient = isGroup && this.isAmbientChannel(message.channel?.id);
+        if (isGroup && !mentionedBot && !ambient && repliedUser && repliedUser.id !== botId) {
+            return null;
+        }
+
+        if (typeof message.fetchReference === "function") {
+            return await message.fetchReference().catch(() => null);
+        }
+        return null;
     }
 
     /**
@@ -202,8 +227,7 @@ export class DiscordAdapter {
         const shouldDebounce = debounceMs > 0 && (
             Boolean(existing) ||
             !incoming.direct ||
-            (incoming.images?.length ?? 0) > 0 ||
-            startsWithBillKeyword(incoming.text ?? "")
+            (incoming.images?.length ?? 0) > 0
         );
 
         if (!shouldDebounce) {
@@ -223,24 +247,41 @@ export class DiscordAdapter {
     }
 
     /** Discord message -> IncomingMessage (see core/router.js), or null to ignore it. */
-    normalize(message) {
+    normalize(message, { referencedMessage = null } = {}) {
         const { config, client } = this;
         if (message.author.bot || message.system) return null;
         if (config.BLACKLISTED_CHANNEL_IDS.includes(message.channel.id)) return null;
 
+        const refId = message.reference?.messageId;
+        const ref = referencedMessage ?? message.referencedMessage ?? (refId ? message.channel?.messages?.cache?.get?.(refId) : null) ?? null;
+        const repliedToBot = Boolean(ref?.author?.id && ref.author.id === client.user?.id);
+
         const isGroup = message.inGuild();
         const mentionedBot = message.mentions.has(client.user);
         const mentionedUsers = [...(message.mentions.users?.values?.() ?? [])];
-        const addressedToOthers = isGroup && !mentionedBot &&
+        const addressedToOthers = isGroup && !mentionedBot && !repliedToBot &&
             mentionedUsers.some((user) => !user.bot && user.id !== client.user.id);
 
         const ambient = isGroup && this.isAmbientChannel(message.channel.id);
-        const direct = !isGroup || mentionedBot || (!config.IS_MENTION_ONLY && !ambient);
+        const direct = !isGroup || mentionedBot || repliedToBot || (!config.IS_MENTION_ONLY && !ambient);
         if (!direct && !ambient) return null;
 
-        const text = message.content
-            .replaceAll(new RegExp(`<@!?${client.user.id}>`, "g"), "")
-            .trim();
+        const stripBotMention = (raw) => String(raw ?? "").replaceAll(new RegExp(`<@!?${client.user.id}>`, "g"), "").trim();
+        const text = stripBotMention(message.content);
+
+        let replyTo = null;
+        if (ref) {
+            const refText = stripBotMention(ref.content);
+            const hasAttachments = Boolean((ref.attachments?.size ?? 0) > 0);
+            if (refText || hasAttachments) {
+                replyTo = {
+                    userName: ref.member?.displayName ?? ref.author?.displayName ?? ref.author?.username ?? "群友",
+                    text: refText,
+                    hasAttachments,
+                    isSelf: repliedToBot,
+                };
+            }
+        }
 
         const maxBytes = config.MAX_ATTACHMENT_BYTES ?? DEFAULT_MAX_BYTES;
         const images = [...message.attachments.values()]
@@ -269,9 +310,11 @@ export class DiscordAdapter {
             isGroup,
             direct,
             addressedToOthers,
+            replyTo,
             text,
             images,
             typing: () => message.channel.sendTyping(),
+            react: (emoji) => Promise.resolve(message.react?.(emoji)).catch(() => {}),
             reply: (content) => this.reply(message, content),
         };
     }

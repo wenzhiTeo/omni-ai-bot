@@ -129,20 +129,17 @@ test("runRollingBackup creates consistent VACUUM INTO SQLite snapshot and prunes
     }
 });
 
-test("bill skill reads live /admin billSplit & billRecipient and reports oversized attachments clearly", async () => {
-    const { Bill } = await createTestDb();
-    const sent = [];
-    let liveConfig = { people: 3, recipient: "60190000001" };
+test("bill skill reads live /admin billSplit & billDefaults and router reports oversized chat attachments clearly", async () => {
+    const { Message } = await createTestDb();
+    const { createRouter } = await import("../src/core/router.js");
+    const { createConversationStore } = await import("../src/core/conversationStore.js");
+
+    let liveConfig = { people: 3, defaultItemsText: "Wi-Fi 90" };
     const skill = createBillSkill({
-        ai: { async extractJson() { return { items: [] }; } },
-        Bill,
-        adapters: new Map([["whatsapp", { send: async (to, text) => sent.push({ to, text }) }]]),
-        recipient: "60110000000",
         people: 2,
         getConfig: async () => liveConfig,
         platforms: ["whatsapp"],
         now: () => new Date(2026, 11, 5),
-        logger: silentLogger,
     });
 
     const replies = [];
@@ -150,30 +147,41 @@ test("bill skill reads live /admin billSplit & billRecipient and reports oversiz
         platform: "whatsapp",
         conversationId: "me",
         userId: "me",
-        text: "水电费 wifi 90",
-        reply: async (t) => replies.push(t),
-    }, { key: "whatsapp:me" });
-    assert.match(replies[0], /90\.00 \/ 3 = 30\.00/);
-    assert.match(replies[0], /60190000001/);
+        text: "水电费 水 6 电 24",
+        reply: async (t, opts) => replies.push({ text: t, raw: Boolean(opts?.raw) }),
+    });
+    assert.equal(replies[0].raw, true, "bill template must request raw unprefixed delivery");
+    assert.match(replies[0].text, /Wi-Fi = 90\.00 \/ 3 = 30\.00/);
+    assert.match(replies[0].text, /水费 = 6\.00 \/ 3 = 2\.00/);
+    assert.match(replies[0].text, /总计 RM40\.00/);
 
+    // Live /admin update applies on the very next message without restart
+    liveConfig = { people: 2, defaultItemsText: "Wi-Fi 100" };
     await skill.handle({
         platform: "whatsapp",
         conversationId: "me",
         userId: "me",
-        text: "确认",
-        reply: async (t) => replies.push(t),
-    }, { key: "whatsapp:me" });
-    assert.equal(sent[0].to, "60190000001");
+        text: "水电费 6 24",
+        reply: async (t) => replies.push({ text: t }),
+    });
+    assert.match(replies[1].text, /Wi-Fi = 100\.00 \/ 2 = 50\.00/);
+    assert.match(replies[1].text, /总计 RM65\.00/);
 
-    // Oversized attachment gives clear size limit message
+    // Oversized chat attachment in router gives clear size limit message without calling AI
+    const router = createRouter({
+        ai: { async generate() { throw new Error("should not call AI"); } },
+        store: createConversationStore(Message),
+        getSystemPrompt: async () => "SYS",
+        logger: silentLogger,
+    });
     const bigReplies = [];
-    await skill.handle({
-        platform: "whatsapp",
-        conversationId: "me",
-        userId: "me",
-        text: "水电费",
+    await router.handle({
+        platform: "discord",
+        conversationId: "c1",
+        userId: "u1",
+        text: "",
         images: [{ mimeType: "application/pdf", load: async () => { throw new AttachmentTooLargeError(15 * 1024 * 1024); } }],
         reply: async (t) => bigReplies.push(t),
-    }, { key: "whatsapp:me" });
+    });
     assert.match(bigReplies[0], /附件太大/);
 });
