@@ -22,8 +22,8 @@
 
 1. **下载代码**
    ```bash
-   git clone <仓库地址>
-   cd simple-ai-bot
+   git clone https://github.com/wenzhiTeo/gemini-omni-bot.git
+   cd gemini-omni-bot
    npm install
    ```
 
