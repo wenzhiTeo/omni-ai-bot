@@ -1,222 +1,196 @@
-# Discord AI 聊天机器人
+<div align="center">
 
-一个基于 Google Gemini AI 的 Discord 机器人，支持智能对话、定时提醒和网页管理界面。
+# Omni AI Bot
 
-## 🎯 主要功能
+**多平台 AI 助手（Discord & WhatsApp），采用可插拔大模型后端架构（当前内置 Google Gemini）** —— 支持频道独立人设、图片/PDF 多模态分析、水电费分摊、周期定时提醒、群友印象簿，以及零依赖内置 Web 管理后台。
 
-- **🤖 好玩的 Discord 群聊伙伴**：支持灵魂人设定制（`/personality`）、群聊白名单旁听（`/listen`）、**引用回复（Reply）上下文感知**、**自动点 Emoji Reaction（如 😂/💀/👀）**
-- **📒 群友印象簿与社交整活指令**：支持 `/memo` 记群友外号与本群黑话、`/tldr` 爬楼吃瓜总结最近群聊名场面、`/roast` 群友锐评 / 成分鉴定 / 彩虹屁夸夸
-- **💸 极简水电费复制模版（0 数据库 / 0 AI 消耗）**：输入金额（支持配置每月固定项如 `Wi-Fi 100`，平时只需发 `水电费 6.5 25.6`）秒回无前缀纯净文本，长按即可复制；同时提供 Discord `/bill` 私密生成与 `/bill` 浅色网页计算器
-- **📱 WhatsApp 默认静默工具箱**：保护「给自己发消息」备忘框，平时存备忘/图片默认静默不耗额度；需要 AI 时以 `.` 或 `ai ` 唤醒
-- **⏰ 定时与周期提醒**：支持倒计时（`20分钟后`）、定点、每天 / 每周指定周几 / 每月固定日提醒及按序号单条删除
-- **🛠️ 轻量网页管理**：零依赖内置管理后台（模型多账号轮询统计、水电费默认项、频道白名单、群友印象簿管理、WhatsApp 快捷重连配对、数据库快照下载）
+[English](README.md) · [中文文档](README-zh.md)
 
-## 🚀 快速开始
+[![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?style=flat-square&logo=node.js&logoColor=white)](#准备工作)
+[![Platforms](https://img.shields.io/badge/Platforms-Discord%20%7C%20WhatsApp-5865F2?style=flat-square)](#核心功能)
+[![Storage](https://img.shields.io/badge/Storage-SQLite%20%2B%20Sequelize-003B57?style=flat-square&logo=sqlite&logoColor=white)](#架构设计)
+[![Admin UI](https://img.shields.io/badge/Web%20Console-Zero%20Build-2563eb?style=flat-square)](#界面预览)
+[![License](https://img.shields.io/github/license/wenzhiTeo/omni-ai-bot?style=flat-square)](LICENSE)
+
+</div>
+
+---
+
+## 核心功能
+
+- **多平台适配器 + 可插拔 AI 服务层**：平台无关核心路由（`src/core/router.js`），现已内置 **Discord**（`discord.js`）与 **WhatsApp**（`Baileys`）双适配器，AI 调用层解耦便于后续扩展接入更多大模型后端（当前默认对接 Google Gemini）。
+- **频道独立人设与默认拒绝被动监听**：所有 Discord 群聊默认仅 `@机器人` 触发；通过 `/personality` 定制频道专属灵魂，再由管理员使用 `/listen on` 或在 `/admin` 开白开启免 `@` 自然旁听，并配备全局一键急刹总开关。
+- **丰富的 Discord 群聊玩法与效率命令**：除日常对话外，内置群友印象簿与群内黑话（`/memo`）、人设爬楼吃瓜总结（`/tldr`）、群友锐评/成分鉴定/彩虹屁（`/roast`）以及水电费纯文本分摊模版（`/bill`）。
+- **图片与 PDF 多模态分析**：直接发送图片或 PDF 让 AI 解析，支持短时间相册连发多图自动防抖合并。
+- **水电费分摊（WhatsApp / Discord / Web）**：支持文字、账单照片或 PDF 自动读数并由确定性代码完成精确分摊计算；也可通过 Discord `/bill` 或内置 `/bill` 网页端一键生成纯文本复制模版。
+- **一次性与周期提醒**：基于 SQLite + `node-cron`，支持一次性以及每天 / 每周 / 每月指定日期的周期提醒，重启不丢失。
+- **零依赖内置 Web 控制台**（纯原生单文件 HTML，无需构建）：
+  - `/admin`：在线切换模型与参数、实时拉取可用模型列表、频道白名单与真实频道名展示、群友印象簿、WhatsApp 快捷重连与手机配对码、历史对话管理、定时提醒、API 调用用量统计，以及一键下载一致的 SQLite 快照备份（`VACUUM INTO`）。
+  - `/status`：实时健康面板，一目了然查看各平台连接、报错次数、服务器内存/Swap/磁盘/负载、进程内存与数据库规模。
+  - `/bill`：轻量级水电费分摊模版生成器，自动带入固定项，填完即复制。
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/admin-channels.png" alt="Web 管理后台 — 频道白名单与被动监听" width="460" /><br/>
+      <sub><b>管理后台（`/admin#channels`）</b> — 全局被动监听总开关、单频道人设与真实 Discord 频道名展示</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/admin-settings.png" alt="Web 管理后台 — 模型参数与备份设置" width="460" /><br/>
+      <sub><b>管理后台（`/admin#settings`）</b> — 实时调整模型参数、拉取可用模型、水电费默认项与数据库备份</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/status-dashboard.png" alt="实时状态监控页" width="460" /><br/>
+      <sub><b>状态监控页（`/status`）</b> — 平台连接、模型状态、内存/Swap/磁盘/负载仪表与数据统计</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/bill-generator.png" alt="水电费分摊模版生成器" width="320" /><br/>
+      <sub><b>水电费模版页（`/bill`）</b> — 自动带入默认固定项，实时生成纯净复制模版</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 架构设计
+
+```mermaid
+flowchart LR
+    DC["Discord 适配器<br/>(discord.js)"] --> R["核心路由<br/>(src/core/router.js)"]
+    WA["WhatsApp 适配器<br/>(Baileys)"] --> R
+    R --> SK["前置技能<br/>(水电费 / WA 快捷口令)"]
+    R --> CS["会话存储<br/>(SQLite + Sequelize)"]
+    R --> AI["可插拔 AI 服务<br/>(src/services/gemini.js)"]
+    R --> SVC["业务服务<br/>(人设 / 印象簿 / 提醒 / 用量)"]
+    WEB["Express Web 控制台<br/>(/admin · /status · /bill · /health)"] <--> CS
+    WEB <--> SVC
+    CRON["定时调度 (node-cron)"] --> DC
+    CRON --> WA
+```
+
+适配器将不同平台的原生事件统一转换为 `IncomingMessage`（`platform`、`conversationId`、`userId`、`text`、`images`、`reply()`）后交给 `router.handle()`。接入新平台只需在 `src/adapters/` 下实现 `name`、`start(onMessage)`、`send(conversationId, text)`、`mention(userId)` 并注册，`core/` 与 `services/` 无需修改。
+
+```text
+index.js                        组装入口：数据库、AI 服务、路由、适配器、定时任务、Web 服务
+src/adapters/discord/           Discord 客户端与斜杠命令（/personality, /listen, /memo, /roast, /tldr, /bill 等）
+src/adapters/whatsapp/          WhatsApp Web（Baileys）自聊适配器与快捷重连/配对管理
+src/skills/                     AI 对话前拦截执行的确定性技能（水电费、WhatsApp 快捷口令）
+src/core/                       router.js 与 conversationStore.js（与平台无关的核心逻辑）
+src/services/                   gemini.js, geminiUsage.js, personality.js, memo.js, reminder.js, status.js, alert.js, backup.js
+src/server.js & adminRoutes.js  Express 服务（/health, /status, /bill, /admin）与防爆破 Basic Auth 守卫
+src/web/                        零依赖单文件页面：admin.html, status.html, bill.html
+database/models/                Setting, Prompt, ChannelPersonality, ChannelMemo, Message, Reminder, Bill, GeminiCall, GeminiUsageDaily
+test/                           Node 内置测试套件（`npm test`）
+```
+
+---
+
+## 快速开始
 
 ### 准备工作
-- 安装 Node.js (版本 20 或更高)
-- 获取 Discord 机器人令牌：[点击这里](https://discord.com/developers/applications)
-- 获取 Google Gemini API 密钥：[点击这里](https://aistudio.google.com/apikey)
 
-### 安装步骤
+- **Node.js 20+**
+- **Google Gemini API Key**：[Google AI Studio](https://aistudio.google.com/apikey)
+- **Discord 机器人令牌**（可选，配置后才启动 Discord）：[Discord 开发者平台](https://discord.com/developers/applications)
 
-1. **下载代码**
-   ```bash
-   git clone https://github.com/wenzhiTeo/omni-ai-bot.git
-   cd omni-ai-bot
-   npm install
-   ```
+### 安装与运行
 
-2. **配置环境变量**
-   创建 `.env` 文件：
-   ```env
-   DISCORD_TOKEN=你的Discord机器人令牌
-   GEMINI_API_KEY=你的Gemini_API密钥
-   INIT_CHANNEL_ID=启动通知频道ID（可选）
-   BLACKLISTED_CHANNEL_IDS=忽略的频道ID，用逗号分隔（可选）
-   ```
-
-3. **Discord 机器人权限设置**
-   
-   在 Discord 开发者面板中，确保机器人有以下权限：
-   - 发送消息
-   - 读取消息历史
-   - 使用斜杠命令
-   - 提及所有人
-   - 附加文件
-   
-   并启用以下意图：
-   - 消息内容意图
-   - 服务器成员意图
-
-4. **启动机器人**
-   ```bash
-   npm start
-   ```
-   
-   **可用地址：**
-   - 管理面板：`http://localhost:3000/admin`
-   - 水电费模版计算器：`http://localhost:3000/bill`
-   - 状态页：`http://localhost:3000/status`
-   - 健康检查：`http://localhost:3000/health`
-
-## 📖 使用方法
-
-### 基本 Discord 机器人用法
-
-#### 💬 与 AI 聊天
-```
-@你的机器人 你好！今天怎么样？
-@你的机器人 [上传图片] 这张图片里有什么？
+```bash
+git clone https://github.com/wenzhiTeo/omni-ai-bot.git
+cd omni-ai-bot
+npm install
+cp .env.example .env
 ```
 
-#### 🔧 斜杠命令
-```
-/help                    # 显示全部功能与好玩指令指南
-/personality             # 选择 Top 3 个性预设或用 AI 定制本频道专属灵魂
-/listen on|off|status    # 管理员开白（on，支持自然搭话或点表情）、急刹暂停（off）或查看状态
-/memo add|list|remove    # 管理本频道群友印象标签与群内黑话梗
-/tldr [count]            # 爬楼吃瓜总结：用当前频道人设浓缩最近 10~100 条群聊名场面
-/roast user [mode]       # 群友整活：毒舌锐评 / 成分鉴定报告 / 彩虹屁夸夸
-/bill                    # 私密生成水电费分摊纯文本模版（仅自己可见，方便一键复制）
-/remind                  # 设置一次性或周期定时提醒
-/reminders               # 列出所有活跃提醒
-/clear-reminders         # 清除所有活跃提醒
-/reset                   # 清空机器人对当前频道的对话记忆
-/ping                    # 检查机器人延迟和状态
-/status                  # 机器人和服务器状态，只有你能看到（默认仅服务器管理者可用）
+编辑 `.env` 填入凭据：
+
+```env
+GEMINI_API_KEY=你的Gemini_API密钥
+DISCORD_TOKEN=你的Discord机器人令牌
+INIT_CHANNEL_ID=启动通知频道ID（可选）
+BLACKLISTED_CHANNEL_IDS=忽略的频道ID，逗号分隔（可选）
 ```
 
-#### ⏰ 设置提醒
-使用 `/remind` 命令，时间格式为 HHMM：
-```
-/remind time:1430 message:开会提醒
-/remind time:0900 message:吃药时间
-/remind time:2000 message:给妈妈打电话
-```
+Discord 开发者后台需勾选权限：**发送消息、读取消息历史、使用斜杠命令、提及所有人、附加文件**，并开启 **Message Content Intent** 与 **Guild Members Intent**。
 
-### WhatsApp：水电费模版与默认静默工具箱
-
-机器人作为"关联设备"登录你自己的 WhatsApp，只监听你的 **「给自己发消息」** 聊天，且**平时你随手存备忘、链接、图片时默认保持静默，不插嘴也不消耗 AI 额度**。
-
-输入价格后，直接一步返回**不带任何前缀废话的纯净模版**，手机上长按整条消息即可复制粘贴发给室友（零数据库介入、零 Token 消耗）：
-
-```
-水电费 9月 wifi 100 水 6.50 电 25.6
+```bash
+npm start        # 正式启动
+npm run dev      # 开发热重载
+npm test         # 运行单元测试
 ```
 
-如果在 `/admin` 设置了固定项（如 `Wi-Fi 100`），平时甚至只需输入水费 + 电费两个数字：
+**内置网页地址**（未设置 `ADMIN_PASSWORD` 时默认仅允许本机直连）：
 
-```
-水电费 6.5 25.6
-```
+- 管理后台：`http://localhost:3000/admin`
+- 状态监控页：`http://localhost:3000/status`
+- 水电费模版页：`http://localhost:3000/bill`
+- 健康检查：`http://localhost:3000/health`
 
-直接返回可整条复制的成品：
+---
 
-```
-水电费
-2026 年 9 月
-Wi-Fi = 100.00 / 2 = 50.00
-水费 = 6.50 / 2 = 3.25
-电费 = 25.60 / 2 = 12.80
-总计 RM66.05
-```
+## 使用说明
 
-#### 💡 WhatsApp 快捷口令（在「给自己发消息」发送）
-```
-帮助 / ?                        # 查看精简指南
-水电费 6.5 25.6                 # 极简生成（水+电，自动合并后台默认固定项）
-水电费 3人 水 9 电 30           # 临时按 3 人均分生成模版
-提醒 20分钟后 关火              # 倒计时提醒（也支持 半小时后 / 明早9点）
-提醒 每周三 2000 倒垃圾         # 周期提醒（每天 / 每周X / 每月N号）
-提醒列表 / 删提醒 1 / 清空提醒  # 查看、单条删除或清空提醒
-. 帮我翻译这段话                # 以 . 或 ai 开头按需唤醒 AI 对话
-状态 / 重置                     # 查看服务器状态或清空 AI 对话上下文
-```
+### Discord 斜杠命令
 
-> 使用 [Baileys](https://github.com/WhiskeySockets/Baileys)（非官方 WhatsApp Web 客户端），请只做个人小量使用。也可随时直接使用网页端 `/bill` 或 Discord `/bill` 生成模版。
+| 命令 | 说明 |
+| :--- | :--- |
+| `/help` | 查看所有可用命令与用法 |
+| `/ping` | 检查机器人延迟与在线状态 |
+| `/personality` | 挑选预设或自定义本频道 AI 人设（默认仍不开启被动监听） |
+| `/listen on\|off\|status` | 管理员开白（`on`）、任何人急刹暂停（`off`）或查看本频道被动监听状态 |
+| `/memo` | 添加/查看/删除本频道的群友印象标签与群内黑话梗 |
+| `/roast` | 结合近期真实发言与印象簿进行趣味锐评、成分鉴定或夸夸彩虹屁 |
+| `/tldr` | 用当前频道人设爬楼总结最近 10~100 条群聊重点与名场面 |
+| `/bill` | 一键生成水电费分摊纯文本模版（仅自己可见，不落库） |
+| `/remind` / `/reminders` / `/clear-reminders` | 设置（`HHMM`）、查看或清空个人提醒 |
+| `/reset` | 清空本频道对话记忆 |
+| `/status` | 手机端精简健康检查卡片（默认仅服务器管理员可见） |
 
-### 管理面板
+### WhatsApp 自聊与水电费
 
-访问 `http://localhost:3000/admin`（零依赖内置轻量页面，与 `/status` 同样受本机直连 / `ADMIN_PASSWORD` 保护）可以：
+以关联设备方式登录你自己的 WhatsApp（基于 [Baileys](https://github.com/WhiskeySockets/Baileys)），**仅监听「给自己发消息」聊天**，绝不回复他人消息；回复统一以 `🤖` 开头。
 
-- **🎛️ 模型与总开关**：修改 Gemini 模型（支持点击「🔍 拉取可用模型」实时查询当前 API Key 可用模型）、temperature、回复长度、记忆条数，以及**一键全局暂停/恢复群聊被动监听**
-- **📢 频道与监听**：默认拒绝所有未开白频道的被动监听；支持直接「+ 添加频道白名单」、编辑频道个性或一键开关单频道监听
-- **📝 个性提示词**：新建和编辑 AI 个性，设置 WhatsApp 全局默认个性
-- **🔄 实时更新**：所有设置、开关和提示词修改后，下一条消息即生效，不用重启
-- **💬 历史、提醒与账单**：按会话浏览/清空对话历史，查看并管理待发送提醒与水电费记录
+- 发送文字（如 `水电费 9月 wifi 100 水 6.50 电 25.6`）或配文 `水电费` 的账单照片/PDF，AI 提取金额、代码精确计算分摊草稿。
+- 草稿 6 小时内可修改（`电 25.60`）、删除（`删 电`）、追加多张账单图（自动合并）、确认发送给 `BILL_RECIPIENT`（`确认`）或放弃（`取消`）。
+- 快捷口令：`帮助` / `/help`、`状态` / `/status`、`重置` / `/reset`、`提醒 1430 拿快递` / `提醒 每月5号 2000 算水电费`、`提醒列表`、`清空提醒`、`最近账单` / `/bills`。
 
-### 状态页
+> [!WARNING]
+> Baileys 属于非官方 WhatsApp Web 客户端，违反 WhatsApp 服务条款存在封号风险，请仅用于个人低频场景。账单照片会发送至已配置的 AI 模型服务用于金额识别。
 
-`http://localhost:3000/status` 一眼看出机器人是否正常：各平台是否连接、当前模型和个性、
-本次启动后的回复失败次数（附最近一次报错）、服务器内存 / swap / 磁盘 / 负载、机器人自身内存、
-保存的数据量。有问题会列在页面最上方。每 30 秒自动刷新，和 `/admin` 一样受保护。
+---
 
-在手机上可以直接用 Discord 的 `/status` 命令：同样的检查结果，精简成一张卡片，只有你自己能看到。
-默认只有「管理服务器」权限的成员能看到这个命令（可在 服务器设置 → 整合 里调整）。
+## 环境变量说明
 
+| 变量名 | 说明 | 必需 | 示例 |
+| :--- | :--- | :---: | :--- |
+| `GEMINI_API_KEY` | Google Gemini API 密钥 | 是 | `AIzaSyC...` |
+| `DISCORD_TOKEN` | Discord 机器人令牌（设置后启动 Discord） | 否 | `MTIzNDU2Nzg5...` |
+| `MODEL_NAME` | 首次启动初始模型名 ¹ | 否 | `gemini-2.5-flash` |
+| `MAX_OUTPUT_TOKENS` | 单条回复最大 token 数 ¹ | 否 | `4096` |
+| `HISTORY_LIMIT` | 每个会话发给模型的历史条数 ¹ | 否 | `20` |
+| `HISTORY_RETENTION_DAYS` | 对话历史保留天数（`0` 为永久，默认 `30`） | 否 | `30` |
+| `WHATSAPP_PHONE` | 你的 WhatsApp 号码（含国家码纯数字，设置后启动 WhatsApp） | 否 | `60123456789` |
+| `BILL_RECIPIENT` | 水电费确认后的收件人号码（含国家码纯数字） | 否 | `60198765432` |
+| `BILL_SPLIT` | 默认分摊人数（默认 `2`） | 否 | `2` |
+| `ADMIN_PASSWORD` | `/admin` 与 `/status` 访问密码（留空则仅允许本机访问） | 否 | `strong-secret` |
+| `TZ` | 定时提醒时区 | 否 | `Asia/Singapore` |
 
-## ⚙️ 配置说明
+¹ 仅首次启动时写入数据库 `Settings` 表，之后请在 `/admin` 后台直接热更新，无需重启。完整列表见 `.env.example`。
 
-### 环境变量
+---
 
-| 变量名                    | 说明                                   | 必需 | 示例                 |
-| ------------------------- | -------------------------------------- | ---- | -------------------- |
-| `GEMINI_API_KEY`          | Google Gemini API 密钥                 | ✅    | `AIzaSyC...`         |
-| `DISCORD_TOKEN`           | Discord 机器人令牌（设置后才启动 Discord） | ❌    | `MTIzNDU2Nzg5...`    |
-| `MODEL_NAME`              | Gemini 模型 ¹                          | ❌    | `gemini-2.5-flash`   |
-| `MAX_OUTPUT_TOKENS`       | 单条回复最多 token 数 ¹                | ❌    | `4096`               |
-| `HISTORY_LIMIT`           | 每个会话发给模型的历史消息条数 ¹       | ❌    | `20`                 |
-| `HISTORY_RETENTION_DAYS`  | 历史保留天数（`0` 为永久，默认 30）    | ❌    | `30`                 |
-| `INIT_CHANNEL_ID`         | 启动通知频道 ID                        | ❌    | `123456789012345678` |
-| `BLACKLISTED_CHANNEL_IDS` | 忽略的频道 ID（逗号分隔）              | ❌    | `123,456,789`        |
-| `WHATSAPP_PHONE`          | 你的 WhatsApp 号码（含国家码，只写数字），设置后才启动 WhatsApp | ❌ | `60123456789` |
-| `BILL_SPLIT`              | 水电费默认分摊人数 ¹（默认 2）         | ❌    | `2`                  |
-| `BILL_DEFAULTS`           | 水电费每月默认固定项 ¹                 | ❌    | `Wi-Fi 100`          |
-| `ADMIN_PASSWORD`          | `/admin` 的密码，不设置则只允许本机访问 | ❌    |                      |
-| `TZ`                      | `/remind` 使用的时区                   | ❌    | `Asia/Singapore`     |
+## 服务器部署
 
-¹ 只在第一次启动时读取，用来初始化「Settings」表。之后请在管理面板的「Settings」里修改，改 `.env` 不再生效。
+基于 PM2 的分步生产部署指南见：[docs/deploy-pm2-zh.md](docs/deploy-pm2-zh.md)。
 
-完整列表见 `.env.example`。
+---
 
-## 🧱 架构
+## 开源协议
 
-```
-index.js                     组装：数据库、AI、路由、适配器、定时任务、Web 服务
-src/adapters/<平台>/          所有平台相关代码（discord、whatsapp）
-src/skills/                  在 AI 聊天之前处理的功能（水电费）
-src/core/router.js           与平台无关的消息处理
-src/core/conversationStore.js  按会话保存聊天历史（SQLite）
-src/services/                gemini.js（无状态 AI 客户端）、personality.js（频道个性与灵魂探索）、reminder.js（落库的提醒）
-src/server.js                Express：/health、/status、/admin、各平台 webhook
-src/adminRoutes.js           轻量 /admin JSON API
-src/web/                     status.html、admin.html（零依赖单文件页面，无需构建）
-database/models/             Prompt、ChannelPersonality、Message、Reminder、Bill、Setting
-test/                        `npm test`
-```
-
-适配器把平台事件转换成统一的 `IncomingMessage`
-（`platform`、`conversationId`、`userId`、`text`、`images`、`reply()`），交给 `router.handle()`。
-接入新平台时，在 `src/adapters/` 下新建目录，实现 `name`、`start(onMessage)`、
-`send(conversationId, text)`、`mention(userId)`，再到 `index.js` 注册即可，
-`core/` 和 `services/` 不需要改。
-
-每个会话（一个 Discord 频道、一个 WhatsApp 聊天）有独立的历史，每次把最近 `history_limit`
-条（管理面板 →「Settings」）发给模型。提醒保存在数据库里，重启不会丢。
-
-## 🚢 部署
-
-用 pm2 部署到服务器的分步教程：[docs/deploy-pm2-zh.md](docs/deploy-pm2-zh.md)
-
-## 🛠️ 技术栈
-
-| 类别       | 技术               | 用途         |
-| ---------- | ------------------ | ------------ |
-| **机器人** | Discord.js         | Discord API  |
-| **AI**     | Google Gemini  | 自然语言处理 |
-| **数据库** | SQLite + Sequelize | 数据存储     |
-| **管理**   | 内置原生 HTML + Express | 零依赖轻量网页管理界面 |
-| **定时**   | node-cron          | 提醒系统     |
-| **服务器** | Express.js         | 网页服务     |
-
+[MIT](LICENSE)
