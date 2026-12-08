@@ -1,7 +1,7 @@
 {
-  "name": "simple-ai-bot",
+  "name": "omni-ai-bot",
   "version": "1.0.0",
-  "description": "Multi-platform AI chat bot (Discord today) with Gemini, per-conversation memory and reminders",
+  "description": "Multi-platform AI assistant for Discord & WhatsApp with pluggable LLM backends (currently Google Gemini), per-channel personas, multimodal analysis, reminders, and a zero-dependency web admin panel.",
   "main": "index.js",
   "type": "module",
   "scripts": {
@@ -11,14 +11,16 @@
     "deploy": "node scripts/deploy.mjs"
   },
   "keywords": [
-    "discord",
-    "bot",
+    "discord-bot",
+    "whatsapp-bot",
+    "llm",
     "gemini",
-    "ai",
-    "reminder"
+    "ai-agent",
+    "reminder",
+    "sqlite"
   ],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "dependencies": {
     "@google/genai": "^2.32.0",
     "@whiskeysockets/baileys": "^7.0.2",
