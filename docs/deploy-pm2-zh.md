@@ -79,10 +79,10 @@ node -v
 cd ~
 ```
 ```bash
-git clone https://github.com/wenzhiTeo/gemini-omni-bot.git
+git clone https://github.com/wenzhiTeo/omni-ai-bot.git
 ```
 ```bash
-cd ~/code_folder/gemini-omni-bot
+cd ~/code_folder/omni-ai-bot
 ```
 ```bash
 npm ci --omit=dev
@@ -133,7 +133,7 @@ nano 里按 `Ctrl+O` 回车保存，`Ctrl+X` 退出。
 
 **【本机】**（在项目目录里执行）
 ```bash
-scp database.sqlite ubuntu@<服务器IP>:~/code_folder/gemini-omni-bot/
+scp database.sqlite ubuntu@<服务器IP>:~/code_folder/omni-ai-bot/
 ```
 
 ---
@@ -186,7 +186,7 @@ pm2 是一个进程管理器：让程序在后台一直跑，崩溃了自动拉�
 sudo npm install -g pm2
 ```
 ```bash
-cd ~/code_folder/gemini-omni-bot
+cd ~/code_folder/omni-ai-bot
 ```
 ```bash
 pm2 start ecosystem.config.cjs
@@ -297,7 +297,7 @@ npm run deploy
 
 **【服务器】**
 ```bash
-cd ~/code_folder/gemini-omni-bot
+cd ~/code_folder/omni-ai-bot
 ```
 ```bash
 git pull
@@ -342,7 +342,7 @@ pm2 restart ai-bot
 
 **【本机】**（手动拉取备用）
 ```bash
-scp ubuntu@<服务器IP>:~/code_folder/gemini-omni-bot/database.sqlite ./database-backup.sqlite
+scp ubuntu@<服务器IP>:~/code_folder/omni-ai-bot/database.sqlite ./database-backup.sqlite
 ```
 
 ---
@@ -368,7 +368,7 @@ scp ubuntu@<服务器IP>:~/code_folder/gemini-omni-bot/database.sqlite ./databas
 
 如果想手动在命令行重置：
 ```bash
-rm -rf ~/code_folder/gemini-omni-bot/whatsapp-auth
+rm -rf ~/code_folder/omni-ai-bot/whatsapp-auth
 ```
 然后 `pm2 stop ai-bot`，按第 5 步用 `node index.js` 拿新的配对码，配对成功后 `Ctrl+C`，再 `pm2 start ai-bot`。
 
