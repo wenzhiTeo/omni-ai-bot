@@ -22,8 +22,8 @@ A Discord bot powered by Google Gemini AI with intelligent conversation, schedul
 
 1. **Clone and Install**
    ```bash
-   git clone https://github.com/wenzhiTeo/gemini-omni-bot.git
-   cd gemini-omni-bot
+   git clone https://github.com/wenzhiTeo/omni-ai-bot.git
+   cd omni-ai-bot
    npm install
    ```
 
