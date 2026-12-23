@@ -2,7 +2,7 @@
 # Shared server-side deploy script executed over SSH by GitHub Actions and `npm run deploy`.
 set -euo pipefail
 
-APP_DIR="${APP_DIR:-$HOME/code_folder/simple-ai-bot}"
+APP_DIR="${APP_DIR:-$HOME/code_folder/omni-ai-bot}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:3000/health}"
 
 cd "$APP_DIR"

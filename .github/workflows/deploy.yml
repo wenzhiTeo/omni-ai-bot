@@ -54,7 +54,7 @@ jobs:
           SERVER_APP_DIR: ${{ secrets.SERVER_APP_DIR }}
         run: |
           USER_NAME="${SERVER_USER:-ubuntu}"
-          APP_DIR_VAL="${SERVER_APP_DIR:-/home/${USER_NAME}/code_folder/simple-ai-bot}"
+          APP_DIR_VAL="${SERVER_APP_DIR:-/home/${USER_NAME}/code_folder/omni-ai-bot}"
           tr -d '\r' < scripts/remote-deploy.sh | \
             ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 "${USER_NAME}@${SERVER_HOST}" \
               "APP_DIR='${APP_DIR_VAL}' bash -s"

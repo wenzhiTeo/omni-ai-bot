@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
  *   npm run deploy -- --skip-push # skip local test/push and just deploy current origin/main
  *
  * Override target SSH host or remote dir via env vars:
- *   DEPLOY_HOST=oracle DEPLOY_DIR=/home/ubuntu/code_folder/simple-ai-bot npm run deploy
+ *   DEPLOY_HOST=oracle DEPLOY_DIR=/home/ubuntu/code_folder/omni-ai-bot npm run deploy
  */
 
 const args = new Set(process.argv.slice(2));
